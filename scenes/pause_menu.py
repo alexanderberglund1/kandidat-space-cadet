@@ -9,7 +9,6 @@ class PauseMenu:
 
         self.open = False
 
-        # Screen-space rects (VIKTIGT!)
         self.panel_rect = pygame.Rect(0, 0, 0, 0)
         self.btn_resume = pygame.Rect(0, 0, 0, 0)
         self.btn_menu = pygame.Rect(0, 0, 0, 0)
@@ -50,13 +49,19 @@ class PauseMenu:
         w, h = screen.get_width(), screen.get_height()
         cx, cy = w // 2, h // 2
 
-        pw, ph = 360, 240
+        bh, gap, pad = 40, 14, 24
+        title_top = 22
+        buttons_top = title_top + self.font_title.get_height() + pad
+        buttons_h = 3 * bh + 2 * gap
+
+        # Width scales with the window; height always fits the content.
+        pw = int(min(520, max(320, w * 0.45)))
+        ph = buttons_top + buttons_h + pad
         self.panel_rect = pygame.Rect(cx - pw // 2, cy - ph // 2, pw, ph)
 
-        bw, bh = 260, 40
-        gap = 14
+        bw = int(pw * 0.72)
         x = self.panel_rect.x + (pw - bw) // 2
-        y = self.panel_rect.y + 90
+        y = self.panel_rect.y + buttons_top
 
         self.btn_resume = pygame.Rect(x, y, bw, bh)
         self.btn_menu = pygame.Rect(x, y + (bh + gap), bw, bh)
@@ -66,31 +71,25 @@ class PauseMenu:
         if not self.open:
             return
 
-        # Layout måste ske varje frame (ifall resolution ändras)
         self._layout(screen)
 
         w, h = screen.get_width(), screen.get_height()
 
-        # Dim overlay
         dim = pygame.Surface((w, h), pygame.SRCALPHA)
         dim.fill((0, 0, 0, 140))
         screen.blit(dim, (0, 0))
 
-        # Panel
         panel = pygame.Surface((self.panel_rect.w, self.panel_rect.h), pygame.SRCALPHA)
         pygame.draw.rect(panel, (0, 0, 0, 190), (0, 0, self.panel_rect.w, self.panel_rect.h), border_radius=18)
         pygame.draw.rect(panel, (255, 255, 255, 45), (0, 0, self.panel_rect.w, self.panel_rect.h), width=1, border_radius=18)
 
-        # Title
         t = self.font_title.render(title, True, (235, 235, 235))
         panel.blit(t, (self.panel_rect.w // 2 - t.get_width() // 2, 22))
 
-        # Buttons (draw in panel-local coords, but rects are screen-space)
         mx, my = pygame.mouse.get_pos()
 
         def draw_button(btn_rect, label):
             hovered = btn_rect.collidepoint((mx, my))
-            # Convert to panel-local for drawing
             local = btn_rect.move(-self.panel_rect.x, -self.panel_rect.y)
 
             bg_a = 30 if hovered else 18

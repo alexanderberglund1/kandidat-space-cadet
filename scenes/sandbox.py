@@ -77,7 +77,6 @@ class SandboxScene:
         self.inspector = InspectorPanel(self.font_ui, (self.w, self.h))
         self.inspector.set_mode("sandbox")
 
-        # Pause/options overlay (ESC)
         self.pause_menu = PauseMenu(fonts, (self.w, self.h))
         self._paused_before_menu = False
 
@@ -169,7 +168,6 @@ class SandboxScene:
         self.paused = self._paused_before_menu
 
     def handle_event(self, event):
-        # ESC togglar options overlay (alltid prio)
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.pause_menu.open:
                 self._close_pause_menu()
@@ -177,7 +175,6 @@ class SandboxScene:
                 self._open_pause_menu()
             return None
 
-        # När options är öppet: ät ALL input och hantera bara menyn
         if self.pause_menu.open:
             action = self.pause_menu.handle_event(event)
             if action == "RESUME":
@@ -191,7 +188,6 @@ class SandboxScene:
                 return "QUIT"
             return None
 
-        # Inspector först
         if self.inspector.handle_event(event):
             return None
 
@@ -459,6 +455,5 @@ class SandboxScene:
 
         self.inspector.draw(screen)
 
-        # IMPORTANT: ensure no clipping affects the overlay
         screen.set_clip(None)
         self.pause_menu.draw(screen, title="OPTIONS")

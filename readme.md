@@ -9,4 +9,10 @@ För att få fram controls klicka 'TAB' inne i spelet.
 
    ```bash
    python -m pip install pygame
+   ```
 
+3. Starta spelet:
+
+   ```bash
+   python main.py
+   ```
