@@ -33,6 +33,7 @@ class Body:
         self.acc = pygame.Vector2(0, 0)       # gravity only
         self.last_acc = pygame.Vector2(0, 0)  # gravity + thrusters
         self.user_acc = pygame.Vector2(0, 0)  # thrusters, m/s^2
+        self.engine = 0.0                     # sandbox engine, m/s^2 along direction of travel
 
     def screen_radius(self, zoom):
         return max(self.min_px, self.radius * zoom)

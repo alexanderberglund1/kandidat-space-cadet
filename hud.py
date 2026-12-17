@@ -1,119 +1,113 @@
+"""Top-left title card, top-centre time controls, and the help overlay."""
+
 import pygame
+
+import ui
 
 
 class HUD:
-    def __init__(self, font):
-        self.font = font
-        self.enabled = True
-        self.show_controls = True
-        self.pad = 10
-        self.gap = 6
+    def __init__(self, font=None):
+        self.show_help = False
 
-    def toggle(self):
-        self.enabled = not self.enabled
+    def toggle_help(self):
+        self.show_help = not self.show_help
 
-    def toggle_controls(self):
-        self.show_controls = not self.show_controls
+    def draw(self, screen, title, subtitle=None, extra_lines=()):
+        lines = [(title, 17, ui.TEXT, "semibold")]
+        if subtitle:
+            lines.append((subtitle, 13, ui.TEXT_DIM, "regular"))
+        for ln in extra_lines:
+            lines.append((ln, 12, ui.TEXT_DIM, "regular"))
+        lines.append(("Press H for help", 12, ui.TEXT_FAINT, "regular"))
 
-    def _wrap_text(self, text, max_width):
-        if not text:
-            return []
+        surfs = [ui.font(size, weight).render(t, True, col) for t, size, col, weight in lines]
+        w = max(s.get_width() for s in surfs) + 28
+        h = sum(s.get_height() for s in surfs) + 22 + 2 * (len(surfs) - 1)
+        rect = pygame.Rect(14, 14, w, h)
+        ui.panel(screen, rect)
+        y = rect.y + 11
+        for s in surfs:
+            screen.blit(s, (rect.x + 14, y))
+            y += s.get_height() + 2
 
-        words = text.split(" ")
-        lines = []
-        cur = ""
-
-        for w in words:
-            test = w if cur == "" else (cur + " " + w)
-            if self.font.size(test)[0] <= max_width:
-                cur = test
-            else:
-                if cur:
-                    lines.append(cur)
-                cur = w
-
-        if cur:
-            lines.append(cur)
-
-        return lines
-
-    def draw(self, screen, title, status_lines, controls_line=None, right_margin=0, avoid_rect=None):
-        if not self.enabled:
+    def draw_help(self, screen, groups):
+        """groups: list of (heading, [(key, description), ...])."""
+        if not self.show_help:
             return
+        sw, sh = screen.get_size()
+        dim = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 120))
+        screen.blit(dim, (0, 0))
 
-        screen_w = screen.get_width()
-        screen_h = screen.get_height()
+        col_w, row_h, key_w = 330, 26, 120
+        cols = 2
+        rows_per_col = []
+        per = (len(groups) + cols - 1) // cols
+        columns = [groups[i * per:(i + 1) * per] for i in range(cols)]
+        for c in columns:
+            rows_per_col.append(sum(2 + len(items) for _, items in c))
+        h = 80 + max(rows_per_col) * row_h
+        w = cols * col_w + 60
+        rect = pygame.Rect((sw - w) // 2, (sh - h) // 2, w, h)
+        ui.panel(screen, rect, radius=18)
 
-        
-        available_w = max(220, screen_w - right_margin - 20)
+        ui.text(screen, "Controls", (rect.x + 30, rect.y + 22), 22, ui.TEXT, "semibold")
+        ui.text(screen, "Press H or Esc to close", (rect.right - 30, rect.y + 30), 13, ui.TEXT_FAINT, anchor="topright")
 
-        base_text = [str(title)] + [str(s) for s in (status_lines or [])]
+        for ci, column in enumerate(columns):
+            x = rect.x + 30 + ci * col_w
+            y = rect.y + 70
+            for heading, items in column:
+                ui.text(screen, heading.upper(), (x, y), 12, ui.ACCENT, "semibold")
+                y += row_h
+                for key, desc in items:
+                    ui.text(screen, key, (x, y), 14, ui.TEXT, "semibold")
+                    ui.text(screen, desc, (x + key_w, y), 14, ui.TEXT_DIM)
+                    y += row_h
+                y += row_h
 
-        ctrl_text_lines = []
-        if self.show_controls and controls_line:
-            wrap_w = max(180, available_w - self.pad * 2)
-            ctrl_text_lines = self._wrap_text(str(controls_line), wrap_w)
 
-        base_surfs = []
-        for i, t in enumerate(base_text):
-            col = (240, 240, 240) if i == 0 else (210, 210, 210)
-            base_surfs.append(self.font.render(t, True, col))
+class TimeBar:
+    """Date plus slower / pause / faster buttons, centred at the top."""
 
-        ctrl_surfs = [self.font.render(t, True, (170, 170, 170)) for t in ctrl_text_lines]
+    def __init__(self):
+        self.btn_slower = ui.Button(icon=ui.icon_slower)
+        self.btn_pause = ui.Button(icon=ui.icon_pause)
+        self.btn_faster = ui.Button(icon=ui.icon_faster)
+        self.rect = pygame.Rect(0, 0, 0, 0)
 
-        all_surfs = base_surfs + ctrl_surfs
-        if not all_surfs:
-            return
+    def handle_event(self, event):
+        if self.btn_slower.hit(event):
+            return "SLOWER"
+        if self.btn_pause.hit(event):
+            return "PAUSE"
+        if self.btn_faster.hit(event):
+            return "FASTER"
+        if event.type == pygame.MOUSEBUTTONDOWN and self.rect.collidepoint(event.pos):
+            return "CONSUMED"
+        return None
 
-        max_line_w = max(s.get_width() for s in all_surfs)
-        box_w = min(available_w, max_line_w + self.pad * 2)
+    def draw(self, screen, date_text, speed_text, paused, warning=None):
+        sw = screen.get_width()
+        w, h = 400, 64 if not warning else 84
+        self.rect = pygame.Rect((sw - w) // 2, 14, w, h)
+        ui.panel(screen, self.rect)
 
-        
-        h = self.pad * 2
+        bs = 34
+        by = self.rect.y + 15
+        bx = self.rect.x + 14
+        for i, b in enumerate((self.btn_slower, self.btn_pause, self.btn_faster)):
+            b.rect = pygame.Rect(bx + i * (bs + 6), by, bs, bs)
+        self.btn_pause.icon = ui.icon_play if paused else ui.icon_pause
+        self.btn_pause.active = paused
+        for b in (self.btn_slower, self.btn_pause, self.btn_faster):
+            b.draw(screen)
 
-        for i, s in enumerate(base_surfs):
-            h += s.get_height()
-            if i != len(base_surfs) - 1:
-                h += self.gap
-
-        if ctrl_surfs:
-            h += self.gap
-            for i, s in enumerate(ctrl_surfs):
-                h += s.get_height()
-                if i != len(ctrl_surfs) - 1:
-                    h += 4
-
-        
-        x0, y0 = 10, 10
-        hud_rect = pygame.Rect(x0, y0, box_w, h)
-
-        
-        if avoid_rect is not None and hud_rect.colliderect(avoid_rect):
-            hud_rect.y = avoid_rect.bottom + 10
-
-        
-        if hud_rect.bottom > screen_h - 10:
-            hud_rect.y = max(10, screen_h - 10 - hud_rect.height)
-        #d box
-        box = pygame.Surface((box_w, h), pygame.SRCALPHA)
-        pygame.draw.rect(box, (0, 0, 0, 150), (0, 0, box_w, h), border_radius=12)
-        pygame.draw.rect(box, (255, 255, 255, 40), (0, 0, box_w, h), width=1, border_radius=12)
-
-        x = self.pad
-        y = self.pad
-
-        for i, surf in enumerate(base_surfs):
-            box.blit(surf, (x, y))
-            y += surf.get_height()
-            if i != len(base_surfs) - 1:
-                y += self.gap
-
-        if ctrl_surfs:
-            y += self.gap
-            for i, surf in enumerate(ctrl_surfs):
-                box.blit(surf, (x, y))
-                y += surf.get_height()
-                if i != len(ctrl_surfs) - 1:
-                    y += 4
-
-        screen.blit(box, hud_rect.topleft)
+        tx = bx + 3 * (bs + 6) + 10
+        ui.text(screen, date_text, (tx, self.rect.y + 10), 19, ui.TEXT, "semibold")
+        if paused:
+            ui.text(screen, "Paused", (tx, self.rect.y + 36), 13, ui.WARN)
+        else:
+            ui.text(screen, speed_text, (tx, self.rect.y + 36), 13, ui.TEXT_DIM)
+        if warning:
+            ui.text(screen, warning, (self.rect.centerx, self.rect.y + 60), 12, ui.WARN, anchor="midtop")

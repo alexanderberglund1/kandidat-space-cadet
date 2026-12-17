@@ -95,3 +95,49 @@ def fmt_warp(w):
     if w >= 1e4:
         return f"{w:.0e}".replace("e+0", "e").replace("e+", "e")
     return f"{w:g}"
+
+
+# -- plain-language versions, for the default (non-detailed) UI ---------------
+
+def fmt_duration_words(s):
+    if s is None:
+        return "—"
+    a = abs(s)
+    for size, one, many in ((YEAR, "year", "years"), (DAY, "day", "days"), (HOUR, "hour", "hours"),
+                            (MINUTE, "minute", "minutes"), (1.0, "second", "seconds")):
+        if a >= size or size == 1.0:
+            v = s / size
+            num = _num(v, 3, trim=True)
+            return f"{num} {one if num == '1' else many}"
+
+
+def fmt_distance_words(m):
+    if m is None:
+        return "—"
+    if abs(m) >= 0.01 * AU:
+        mkm = m / 1e9
+        mkm_txt = f"{_num(mkm, 3, trim=True)} million km" if mkm < 1000 else f"{_num(mkm / 1000, 3, trim=True)} billion km"
+        return f"{_num(m / AU, 3, trim=True)} AU  ({mkm_txt})"
+    return fmt_distance(m, trim=True)
+
+
+def fmt_mass_words(kg):
+    if kg >= 0.01 * M_SUN:
+        return f"{_num(kg / M_SUN, 3, trim=True)} × the Sun"
+    if kg >= 1e-4 * M_EARTH:
+        return f"{_num(kg / M_EARTH, 3, trim=True)} × Earth"
+    return f"{kg:.3g} kg"
+
+
+def describe_eccentricity(e):
+    if e < 0.02:
+        return "Nearly circular"
+    if e < 0.1:
+        return "Slightly oval"
+    if e < 0.4:
+        return "Oval"
+    if e < 0.8:
+        return "Very stretched"
+    if e < 1.0:
+        return "Extremely stretched"
+    return "Open path (not a loop)"

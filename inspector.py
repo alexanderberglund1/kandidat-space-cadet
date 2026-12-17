@@ -1,52 +1,68 @@
+"""Right-hand panel describing the selected body.
+
+Default view speaks plainly. "Details" adds the full scientific readout.
+In the sandbox it also offers speed kicks and an engine, both pointed along
+the body's direction of travel (prograde), which is how real spacecraft are
+steered.
+"""
+
 import math
+
 import pygame
 
-from orbits import body_elements, classify
-from units import fmt_distance, fmt_speed, fmt_accel, fmt_time, fmt_si
+import ui
+from orbits import body_elements, classify, circular_speed
+from units import (
+    fmt_distance, fmt_speed, fmt_accel, fmt_time, fmt_si,
+    fmt_distance_words, fmt_duration_words, fmt_mass_words, describe_eccentricity,
+)
+
+KICK = 100.0          # m/s per click
+ENGINE_STEP = 0.0005  # m/s^2 per click (0.5 mm/s^2; the Sun pulls Earth with about 6 mm/s^2)
+
+
+def prograde(body, primary):
+    """Unit vector along the body's velocity relative to its primary."""
+    v = body.vel - primary.vel if primary is not None else pygame.Vector2(body.vel)
+    if v.length_squared() == 0:
+        return pygame.Vector2(1, 0)
+    return v.normalize()
 
 
 class InspectorPanel:
-    def __init__(self, font, size):
-        self.font = font
+    def __init__(self, font=None, size=(1920, 1080)):
         self.w, self.h = size
-
         self.enabled = True
         self.selected = None
-
-        self.show_velocity_vector = True
-        self.show_acceleration_vector = True
-
-        self.panel_w = 320
-        self.pad = 14
-
         self.mode = "demo"
+        self.details = False
+        self.show_arrows = True
         self._primaries = {}
 
-        self._rect = pygame.Rect(self.w - self.panel_w - 14, 14, self.panel_w, 10)
-        self._btn_vel = pygame.Rect(0, 0, 0, 0)
-        self._btn_acc = pygame.Rect(0, 0, 0, 0)
-        self._btn_close = pygame.Rect(0, 0, 0, 0)
+        self.panel_w = 360
+        self.pad = 18
+        self._rect = pygame.Rect(0, 0, 0, 0)
 
-        # One Rect object per button. Chained assignment would make minus and plus
-        # the same object, so both would sit in the same spot.
-        self._vx_minus, self._vx_plus = pygame.Rect(0, 0, 0, 0), pygame.Rect(0, 0, 0, 0)
-        self._vy_minus, self._vy_plus = pygame.Rect(0, 0, 0, 0), pygame.Rect(0, 0, 0, 0)
-        self._tx_minus, self._tx_plus = pygame.Rect(0, 0, 0, 0), pygame.Rect(0, 0, 0, 0)
-        self._ty_minus, self._ty_plus = pygame.Rect(0, 0, 0, 0), pygame.Rect(0, 0, 0, 0)
-        self._reset_tweaks = pygame.Rect(0, 0, 0, 0)
+        self.btn_close = ui.Button("×", size=20)
+        self.btn_arrows = ui.Button("Arrows", size=13)
+        self.btn_details = ui.Button("Details", size=13)
+        self.btn_kick_minus = ui.Button(f"Slow down {KICK:.0f} m/s", size=13)
+        self.btn_kick_plus = ui.Button(f"Speed up {KICK:.0f} m/s", size=13)
+        self.btn_eng_minus = ui.Button("-", size=18)
+        self.btn_eng_plus = ui.Button("+", size=18)
+        self.btn_eng_off = ui.Button("Off", size=13)
 
-        self.vel_step = 100.0   # m/s per click
-        self.acc_step = 0.001   # m/s^2 per click (1 mm/s^2; the Sun pulls Earth with ~6 mm/s^2)
+    # Kept for the scene code that reads these flags.
+    @property
+    def show_velocity_vector(self):
+        return self.show_arrows
 
-        self._row_h = 32
-        self._toggle_h = 34
-        self._gap = 10
+    @property
+    def show_acceleration_vector(self):
+        return self.show_arrows
 
     def set_size(self, size):
         self.w, self.h = size
-        self._rect.x = self.w - self.panel_w - 14
-        self._rect.y = 14
-        self._rect.width = self.panel_w
 
     def set_mode(self, mode):
         self.mode = mode
@@ -61,243 +77,214 @@ class InspectorPanel:
     def clear(self):
         self.selected = None
 
-    def _has_tweaks(self, body):
-        return hasattr(body, "user_acc") and not getattr(body, "is_star", False)
+    def contains(self, pos):
+        return self.selected is not None and self._rect.collidepoint(pos)
+
+    def _controls_enabled(self, b):
+        return self.mode == "sandbox" and not b.is_star
 
     def handle_event(self, event):
         if not self.enabled or self.selected is None:
             return False
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return False
 
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            p = event.pos
+        b = self.selected
+        if self.btn_close.hit(event):
+            self.clear()
+            return True
+        if self.btn_arrows.hit(event):
+            self.show_arrows = not self.show_arrows
+            return True
+        if self.btn_details.hit(event):
+            self.details = not self.details
+            return True
 
-            if self._btn_close.collidepoint(p):
-                self.clear()
+        if self._controls_enabled(b):
+            primary = self._primaries.get(b)
+            if self.btn_kick_plus.hit(event):
+                b.vel += prograde(b, primary) * KICK
+                return True
+            if self.btn_kick_minus.hit(event):
+                b.vel -= prograde(b, primary) * KICK
+                return True
+            if self.btn_eng_plus.hit(event):
+                b.engine = round(getattr(b, "engine", 0.0) + ENGINE_STEP, 6)
+                return True
+            if self.btn_eng_minus.hit(event):
+                b.engine = round(getattr(b, "engine", 0.0) - ENGINE_STEP, 6)
+                return True
+            if self.btn_eng_off.hit(event):
+                b.engine = 0.0
                 return True
 
-            if self._btn_vel.collidepoint(p):
-                self.show_velocity_vector = not self.show_velocity_vector
-                return True
+        # Clicks anywhere on the panel belong to the panel.
+        return self._rect.collidepoint(event.pos)
 
-            if self._btn_acc.collidepoint(p):
-                self.show_acceleration_vector = not self.show_acceleration_vector
-                return True
+    # -- content -------------------------------------------------------------
+    def _summary(self, b, primary, el):
+        """(subtitle, status text, status colour, rows) in plain language."""
+        pname = (primary.name or "its primary") if primary is not None else None
+        the = "the " if pname == "Sun" else ""
 
-            b = self.selected
-            if self.mode == "sandbox" and self._has_tweaks(b):
-                if self._vx_minus.collidepoint(p):
-                    b.vel.x -= self.vel_step
-                    return True
-                if self._vx_plus.collidepoint(p):
-                    b.vel.x += self.vel_step
-                    return True
-                if self._vy_minus.collidepoint(p):
-                    b.vel.y -= self.vel_step
-                    return True
-                if self._vy_plus.collidepoint(p):
-                    b.vel.y += self.vel_step
-                    return True
+        if primary is None:
+            kind = "Star" if b.is_star else "Body"
+            return f"{kind} · centre of the system", None, None, [
+                ("Mass", fmt_mass_words(b.mass)),
+                ("Radius", fmt_distance(b.radius, trim=True)),
+            ]
 
-                if self._tx_minus.collidepoint(p):
-                    b.user_acc.x -= self.acc_step
-                    return True
-                if self._tx_plus.collidepoint(p):
-                    b.user_acc.x += self.acc_step
-                    return True
-                if self._ty_minus.collidepoint(p):
-                    b.user_acc.y -= self.acc_step
-                    return True
-                if self._ty_plus.collidepoint(p):
-                    b.user_acc.y += self.acc_step
-                    return True
+        kind = "Star" if b.is_star else ("Moon" if not primary.is_star else "Planet")
+        subtitle = f"{kind} · orbits {the}{pname}"
+        state = classify(el, primary.radius)
+        status, colour = {
+            "BOUND": ("Stable orbit", ui.GOOD),
+            "ESCAPE": (f"Escaping {the}{pname}", ui.BAD),
+            "IMPACT": (f"On course to hit {the}{pname}", ui.WARN),
+        }.get(state, (None, None))
 
-                if self._reset_tweaks.collidepoint(p):
-                    b.user_acc.update(0, 0)
-                    return True
-
-        return False
-
-    def _text(self, s, color=(230, 230, 230)):
-        return self.font.render(s, True, color)
-
-    def _panel_bg(self, surf):
-        pygame.draw.rect(
-            surf,
-            (0, 0, 0, 165),
-            (0, 0, surf.get_width(), surf.get_height()),
-            border_radius=16,
-        )
-        pygame.draw.rect(
-            surf,
-            (255, 255, 255, 45),
-            (0, 0, surf.get_width(), surf.get_height()),
-            width=1,
-            border_radius=16,
-        )
-
-    def _draw_toggle(self, screen, rect, label, on):
-        pygame.draw.rect(screen, (0, 0, 0, 160), rect, border_radius=10)
-        pygame.draw.rect(screen, (255, 255, 255, 40), rect, width=1, border_radius=10)
-        tag = "ON" if on else "OFF"
-        c = (120, 220, 160) if on else (190, 190, 190)
-        t = self._text(f"{label}: {tag}", c)
-        screen.blit(t, (rect.x + 12, rect.y + 7))
-
-    def _draw_icon_button(self, screen, rect, symbol):
-        pygame.draw.rect(screen, (0, 0, 0, 160), rect, border_radius=9)
-        pygame.draw.rect(screen, (255, 255, 255, 40), rect, width=1, border_radius=9)
-        t = self._text(symbol, (230, 230, 230))
-        screen.blit(t, (rect.centerx - t.get_width() // 2, rect.centery - t.get_height() // 2))
-
-    def _draw_value_row(self, screen, y_local, label, value_text, minus_rect, plus_rect):
-        x = self._rect.x + self.pad
-        right_x = self._rect.x + self.panel_w - self.pad
-        bw = 28
-
-        t = self._text(label, (210, 210, 210))
-        screen.blit(t, (x, self._rect.y + y_local + 7))
-
-        v = self._text(value_text, (230, 230, 230))
-        screen.blit(v, (x + 110, self._rect.y + y_local + 7))
-
-        minus_rect.update(right_x - (bw * 2 + 10), self._rect.y + y_local + 2, bw, self._row_h - 4)
-        plus_rect.update(right_x - bw, self._rect.y + y_local + 2, bw, self._row_h - 4)
-
-        self._draw_icon_button(screen, minus_rect, "-")
-        self._draw_icon_button(screen, plus_rect, "+")
-
-        return y_local + self._row_h
-
-    def _rows(self, b):
-        """Text rows for the panel: (text, colour, is_header)."""
-        H = (255, 255, 255)
-        T = (210, 210, 210)
-        rows = []
-
-        def head(t):
-            rows.append(("", T, "gap"))
-            rows.append((t, H, True))
-
-        def line(t, c=T):
-            rows.append((t, c, False))
-
-        primary = self._primaries.get(b)
-        rows.append(("Selected", H, True))
-        rows.append((b.name or "Body", (230, 230, 230), False))
-        line(f"Mass {b.mass:.3e} kg   Radius {fmt_distance(b.radius)}")
-
-        if primary is not None:
-            rel_v = b.vel - primary.vel
-            rel_r = b.pos - primary.pos
-            head(f"Motion relative to {primary.name or 'primary'}")
+        rows = [
+            (f"Distance to {the}{pname}", fmt_distance_words(el["r"])),
+            ("Speed", fmt_speed(el["v"])),
+        ]
+        if el["period"]:
+            rows.append(("One orbit takes", fmt_duration_words(el["period"])))
+        rows.append(("Orbit shape", describe_eccentricity(el["e"])))
+        if el["ra"] is not None:
+            rows.append(("Closest / farthest", f"{fmt_distance(el['rp'], trim=True)} / {fmt_distance(el['ra'], trim=True)}"))
         else:
-            rel_v = b.vel
-            rel_r = None
-            head("Motion (system barycentre frame)")
+            rows.append(("Closest approach", fmt_distance(el["rp"], trim=True)))
+        rows.append(("Mass", fmt_mass_words(b.mass)))
+        rows.append(("Radius", fmt_distance(b.radius, trim=True)))
+        return subtitle, status, colour, rows
 
-        speed = rel_v.length()
-        heading = (math.degrees(math.atan2(-rel_v.y, rel_v.x)) + 360.0) % 360.0 if speed > 0 else 0.0
-        line(f"Speed:      {fmt_speed(speed)}")
-        line(f"Velocity:   {fmt_speed(rel_v.x)}, {fmt_speed(rel_v.y)}")
-        line(f"Heading:    {heading:.1f}°")
-        if rel_r is not None:
-            line(f"Distance:   {fmt_distance(rel_r.length())}")
-
-        acc = b.last_acc
-        head("Acceleration")
-        line(f"Total:      {fmt_accel(acc.length())}")
-        line(f"Components: {fmt_accel(acc.x)}, {fmt_accel(acc.y)}")
-        if b.user_acc.length_squared() > 0:
-            line(f"Thrusters:  {fmt_accel(b.user_acc.length())}", (255, 200, 90))
-
-        el = body_elements(b, primary)
+    def _detail_rows(self, b, primary, el):
+        rows = []
+        rel_v = b.vel - primary.vel if primary is not None else b.vel
+        rows.append(("Velocity x, y", f"{fmt_speed(rel_v.x)}, {fmt_speed(rel_v.y)}"))
+        rows.append(("Acceleration", fmt_accel(b.last_acc.length())))
         if el is not None:
-            # Two-body energies of this body relative to its primary.
-            m = b.mass
-            ke = 0.5 * m * speed * speed
-            pe = -el["mu"] * m / el["r"]
-            bound = el["eps"] < 0
-            head("Energy (two-body)")
-            line(f"Kinetic:    {fmt_si(ke, 'J')}")
-            line(f"Potential:  {fmt_si(pe, 'J')}")
-            line(f"Total:      {fmt_si(ke + pe, 'J')}")
-            line(f"Specific:   {fmt_si(el['eps'], 'J/kg')}")
-            line(f"Status:     {'BOUND' if bound else 'UNBOUND'}", (120, 220, 160) if bound else (255, 130, 120))
-
-            kind = classify(el, primary.radius)
-            head("Orbit (osculating)")
-            line(f"Eccentricity: {el['e']:.5f}")
-            line(f"Semi-major a: {fmt_distance(el['a'])}")
-            line(f"Periapsis:    {fmt_distance(el['rp'])}")
-            line(f"Apoapsis:     {fmt_distance(el['ra'])}")
-            line(f"Period:       {fmt_time(el['period'])}")
-            if kind == "IMPACT":
-                line(f"Hits {primary.name or 'primary'} surface", (255, 200, 90))
-
+            ke = 0.5 * b.mass * el["v"] ** 2
+            pe = -el["mu"] * b.mass / el["r"]
+            rows += [
+                ("Eccentricity e", f"{el['e']:.5f}"),
+                ("Semi-major axis a", fmt_distance(el["a"])),
+                ("Periapsis", fmt_distance(el["rp"])),
+                ("Apoapsis", fmt_distance(el["ra"])),
+                ("Period", fmt_time(el["period"])),
+                ("Circular speed here", fmt_speed(circular_speed(el["mu"], el["r"]))),
+                ("Kinetic energy", fmt_si(ke, "J")),
+                ("Potential energy", fmt_si(pe, "J")),
+                ("Total energy", fmt_si(ke + pe, "J")),
+                ("Specific energy", fmt_si(el["eps"], "J/kg")),
+            ]
+        rows.append(("Mass", f"{b.mass:.4e} kg"))
         return rows
 
+    # -- drawing ---------------------------------------------------------------
     def draw(self, screen):
         if not self.enabled or self.selected is None:
             return
 
         b = self.selected
-        rows = self._rows(b)
-        has_tweaks = self.mode == "sandbox" and self._has_tweaks(b)
+        primary = self._primaries.get(b)
+        el = body_elements(b, primary)
+        subtitle, status, status_col, rows = self._summary(b, primary, el)
+        detail_rows = self._detail_rows(b, primary, el) if self.details else []
+        controls = self._controls_enabled(b)
 
-        text_h = sum(6 if hdr == "gap" else (22 if hdr else 20) for _, _, hdr in rows)
-        base_h = self.pad * 2 + text_h + 10
-        toggles_h = self._toggle_h * 2 + self._gap * 2
-        tweaks_h = 22 + (self._row_h * 4) + self._gap + self._toggle_h + 14 if has_tweaks else 0
+        row_h = 24
+        h = self.pad + 32 + 22 + (30 if status else 0) + 8
+        h += len(rows) * row_h + 14 + 34
+        if self.show_arrows:
+            h += 22
+        if detail_rows:
+            h += 30 + len(detail_rows) * 21
+        if controls:
+            h += 30 + 36 + 8 + 36 + 20
+        h += self.pad
 
-        self._rect.height = base_h + toggles_h + tweaks_h
-        self._rect.x = self.w - self.panel_w - 14
+        sw, sh = screen.get_size()
+        self._rect = pygame.Rect(sw - self.panel_w - 14, 14, self.panel_w, min(h, sh - 28))
+        ui.panel(screen, self._rect, radius=16)
 
-        panel = pygame.Surface((self._rect.width, self._rect.height), pygame.SRCALPHA)
-        self._panel_bg(panel)
+        x = self._rect.x + self.pad
+        right = self._rect.right - self.pad
+        y = self._rect.y + self.pad - 4
 
-        y = self.pad
-        for text, col, hdr in rows:
-            if hdr == "gap":
-                y += 6
-                continue
-            panel.blit(self._text(text, col), (self.pad, y))
-            y += 22 if hdr else 20
+        ui.text(screen, b.name or "Body", (x, y), 22, ui.TEXT, "semibold")
+        self.btn_close.rect = pygame.Rect(self._rect.right - 44, self._rect.y + 12, 30, 30)
+        self.btn_close.draw(screen)
+        y += 32
+        ui.text(screen, subtitle, (x, y), 13, ui.TEXT_DIM)
+        y += 22
 
-        screen.blit(panel, self._rect.topleft)
+        if status:
+            surf = ui.font(13, "semibold").render(status, True, status_col)
+            pill = pygame.Rect(x, y, surf.get_width() + 20, 24)
+            bg = pygame.Surface(pill.size, pygame.SRCALPHA)
+            pygame.draw.rect(bg, (*status_col, 40), bg.get_rect(), border_radius=12)
+            screen.blit(bg, pill.topleft)
+            screen.blit(surf, (pill.x + 10, pill.y + 3))
+            y += 30
+        y += 8
 
-        self._btn_close = pygame.Rect(self._rect.x + self.panel_w - 34, self._rect.y + 10, 24, 24)
-        pygame.draw.circle(screen, (255, 255, 255), self._btn_close.center, 10, 1)
-        x1, y1 = self._btn_close.centerx - 4, self._btn_close.centery - 4
-        x2, y2 = self._btn_close.centerx + 4, self._btn_close.centery + 4
-        pygame.draw.line(screen, (255, 255, 255), (x1, y1), (x2, y2), 1)
-        pygame.draw.line(screen, (255, 255, 255), (x1, y2), (x2, y1), 1)
+        for label, value in rows:
+            ui.text(screen, label, (x, y), 14, ui.TEXT_DIM)
+            ui.text(screen, value, (right, y), 14, ui.TEXT, anchor="topright")
+            y += row_h
 
-        y_screen = self._rect.y + y + 10
-        self._btn_vel = pygame.Rect(self._rect.x + self.pad, y_screen, self.panel_w - self.pad * 2, self._toggle_h)
-        self._btn_acc = pygame.Rect(
-            self._rect.x + self.pad,
-            y_screen + self._toggle_h + self._gap,
-            self.panel_w - self.pad * 2,
-            self._toggle_h,
-        )
-        self._draw_toggle(screen, self._btn_vel, "Velocity vector", self.show_velocity_vector)
-        self._draw_toggle(screen, self._btn_acc, "Acceleration vector", self.show_acceleration_vector)
+        y += 14
+        half = (self.panel_w - 2 * self.pad - 8) // 2
+        self.btn_arrows.rect = pygame.Rect(x, y, half, 30)
+        self.btn_details.rect = pygame.Rect(x + half + 8, y, half, 30)
+        self.btn_arrows.active = self.show_arrows
+        self.btn_details.active = self.details
+        self.btn_details.label = "Hide details" if self.details else "Details"
+        self.btn_arrows.draw(screen)
+        self.btn_details.draw(screen)
+        y += 34
 
-        y_screen = y_screen + (self._toggle_h * 2) + self._gap + 14
+        if self.show_arrows:
+            lx = x
+            for col, txt in ((ui.GOOD, "direction of travel"), (ui.BAD, "pull of gravity")):
+                pygame.draw.line(screen, col, (lx, y + 9), (lx + 16, y + 9), 2)
+                r = ui.text(screen, txt, (lx + 22, y), 12, ui.TEXT_DIM)
+                lx = r.right + 16
+            y += 22
 
-        if has_tweaks:
-            screen.blit(self._text("Sandbox tweaks", (255, 255, 255)), (self._rect.x + self.pad, y_screen))
-            y_local = (y_screen - self._rect.y) + 22
-            ua = b.user_acc
-            y_local = self._draw_value_row(screen, y_local, "Velocity X", fmt_speed(b.vel.x), self._vx_minus, self._vx_plus)
-            y_local = self._draw_value_row(screen, y_local, "Velocity Y", fmt_speed(b.vel.y), self._vy_minus, self._vy_plus)
-            y_local = self._draw_value_row(screen, y_local, "Thruster X", fmt_accel(ua.x), self._tx_minus, self._tx_plus)
-            y_local = self._draw_value_row(screen, y_local, "Thruster Y", fmt_accel(ua.y), self._ty_minus, self._ty_plus)
+        if detail_rows:
+            y += 8
+            ui.text(screen, "SCIENCE DETAILS", (x, y), 12, ui.ACCENT, "semibold")
+            y += 22
+            for label, value in detail_rows:
+                ui.text(screen, label, (x, y), 13, ui.TEXT_DIM)
+                ui.text(screen, value, (right, y), 13, ui.TEXT, anchor="topright")
+                y += 21
 
-            reset_y = self._rect.y + y_local + self._gap
-            self._reset_tweaks = pygame.Rect(self._rect.x + self.pad, reset_y, self.panel_w - self.pad * 2, self._toggle_h)
+        if controls:
+            y += 8
+            ui.text(screen, "CONTROL", (x, y), 12, ui.ACCENT, "semibold")
+            y += 22
+            self.btn_kick_minus.rect = pygame.Rect(x, y, half, 32)
+            self.btn_kick_plus.rect = pygame.Rect(x + half + 8, y, half, 32)
+            self.btn_kick_minus.draw(screen)
+            self.btn_kick_plus.draw(screen)
+            y += 40
 
-            pygame.draw.rect(screen, (0, 0, 0, 160), self._reset_tweaks, border_radius=10)
-            pygame.draw.rect(screen, (255, 255, 255, 40), self._reset_tweaks, width=1, border_radius=10)
-            rt = self._text("Reset thruster", (230, 230, 230))
-            screen.blit(rt, (self._reset_tweaks.centerx - rt.get_width() // 2, self._reset_tweaks.centery - rt.get_height() // 2))
+            engine = getattr(b, "engine", 0.0)
+            ui.text(screen, "Engine", (x, y + 8), 14, ui.TEXT_DIM)
+            if engine == 0:
+                eng_txt, eng_col = "off", ui.TEXT_FAINT
+            else:
+                eng_txt = f"{abs(engine) * 1000:g} mm/s² {'forward' if engine > 0 else 'backward'}"
+                eng_col = ui.WARN
+            bw = 32
+            self.btn_eng_plus.rect = pygame.Rect(right - bw, y, bw, 32)
+            self.btn_eng_minus.rect = pygame.Rect(right - 2 * bw - 6, y, bw, 32)
+            self.btn_eng_off.rect = pygame.Rect(right - 2 * bw - 6 - 50, y, 44, 32)
+            ui.text(screen, eng_txt, (self.btn_eng_off.rect.x - 10, y + 8), 13, eng_col, anchor="topright")
+            for btn in (self.btn_eng_off, self.btn_eng_minus, self.btn_eng_plus):
+                btn.draw(screen)
+            y += 38
+            ui.text(screen, "Pushes along the direction of travel.", (x, y), 12, ui.TEXT_FAINT)

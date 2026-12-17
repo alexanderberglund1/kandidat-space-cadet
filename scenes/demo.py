@@ -93,7 +93,8 @@ def create_solar_system():
 
 
 class DemoScene(SpaceScene):
-    title = "SOLAR SYSTEM"
+    title = "Solar System"
+    subtitle = "Real planets, starting 1 January 2000"
     mode = "demo"
     # The Moon's orbit sets the step size; cap at a few hours so warp stays smooth.
     max_dt = 8 * HOUR
@@ -102,17 +103,13 @@ class DemoScene(SpaceScene):
         super().__init__(fonts, size, seed=2024)
         self.load(create_solar_system(), view_radius=2.0 * AU)
 
-    def time_label(self):
+    def date_text(self):
         try:
-            return (J2000 + timedelta(seconds=self.sim.t)).strftime("%Y-%m-%d %H:%M")
+            d = J2000 + timedelta(seconds=self.sim.t)
+            return f"{d.day} {d.strftime('%b %Y')}  ·  {d.strftime('%H:%M')}"
         except OverflowError:
-            return super().time_label()
+            return super().date_text()
 
     def draw(self, screen):
         self.draw_world(screen)
-        status = self.common_status()
-        controls = (
-            "Click body inspect+follow   Doubleclick: center   Scroll zoom   RMB pan   , . warp   SPACE pause   "
-            "F cycle   C center   T trails   L labels   TAB help   ESC options"
-        )
-        self.draw_overlays(screen, status, controls)
+        self.draw_overlays(screen)

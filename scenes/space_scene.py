@@ -5,6 +5,7 @@ Units: world coordinates are metres, zoom is pixels per metre, sim time is secon
 
 import pygame
 
+import ui
 from camera import (
     ZOOM_STEP,
     world_to_screen,
@@ -14,45 +15,81 @@ from camera import (
     smooth_follow,
     scale_bar,
 )
-from hud import HUD
-from inspector import InspectorPanel
+from hud import HUD, TimeBar
+from inspector import InspectorPanel, prograde
 from orbit_assist import KIND_COLORS, draw_orbit
 from orbits import find_primaries, body_elements, classify, conic_points, circular_speed
 from physics import Simulation
 from scenes.pause_menu import PauseMenu
 from sim import merge_pair, remove_far_bodies
 from starfield import Starfield
-from units import AU, DAY, fmt_distance, fmt_time, fmt_warp
+from units import AU, DAY, HOUR, YEAR, fmt_distance, fmt_time, fmt_duration_words
 
 DOUBLECLICK_MS = 320
-WARP_LEVELS = [1, 3, 10, 30, 100, 300, 1e3, 3e3, 1e4, 3e4, 1e5, 3e5, 1e6, 3e6, 1e7, 3e7]
 SKY_MAX_PX_PER_FRAME = 40.0
+
+# (sim seconds per real second, how to say it)
+SPEEDS = [
+    (1, "Real time"),
+    (10, "1 second = 10 seconds"),
+    (60, "1 second = 1 minute"),
+    (600, "1 second = 10 minutes"),
+    (HOUR, "1 second = 1 hour"),
+    (6 * HOUR, "1 second = 6 hours"),
+    (DAY, "1 second = 1 day"),
+    (3 * DAY, "1 second = 3 days"),
+    (7 * DAY, "1 second = 1 week"),
+    (YEAR / 12, "1 second = 1 month"),
+    (YEAR / 4, "1 second = 3 months"),
+    (YEAR, "1 second = 1 year"),
+]
+
+BASE_HELP = [
+    ("Camera", [
+        ("Click", "Select a body and follow it"),
+        ("Double-click", "Centre on it"),
+        ("Scroll", "Zoom"),
+        ("Right-drag", "Move the view"),
+        ("F", "Follow the next body"),
+        ("C", "Centre on the followed body"),
+    ]),
+    ("Time", [
+        ("Space", "Pause / resume"),
+        (", and .", "Slower / faster"),
+    ]),
+    ("View", [
+        ("T", "Trails on / off"),
+        ("L", "Names on / off"),
+        ("I", "Science details on / off"),
+        ("H", "This help"),
+        ("Esc", "Menu"),
+    ]),
+]
 
 
 class SpaceScene:
     title = "SPACE"
+    subtitle = None
     mode = "demo"
     zoom_bounds = (1e-12, 1e-3)   # px per metre: ~13 000 AU across a 1920 px screen, down to 1 px = 1 km
-    default_warp = 3e6
+    default_speed = DAY
     despawn_distance = 1000 * AU
     max_dt = DAY
 
     def __init__(self, fonts, size, seed=1337):
         self.fonts = fonts
-        self.font_ui = fonts["ui"]
-        self.font_label = fonts["label"]
         self.w, self.h = size
 
         self.starfield = Starfield(self.w, self.h, count=300, seed=seed)
-        self.hud = HUD(self.font_ui)
-        self.inspector = InspectorPanel(self.font_ui, (self.w, self.h))
+        self.hud = HUD()
+        self.timebar = TimeBar()
+        self.inspector = InspectorPanel(size=(self.w, self.h))
         self.inspector.set_mode(self.mode)
         self.pause_menu = PauseMenu(fonts, (self.w, self.h))
         self._paused_before_menu = False
 
         self.sim = Simulation([], max_dt=self.max_dt, on_collision=merge_pair)
-        self.warp_index = WARP_LEVELS.index(self.default_warp)
-        self._warp_shown = self.default_warp
+        self.speed_index = [s for s, _ in SPEEDS].index(self.default_speed)
 
         self.camera_offset = pygame.Vector2(0, 0)
         self.zoom = 1e-9
@@ -83,7 +120,7 @@ class SpaceScene:
 
     @property
     def warp(self):
-        return WARP_LEVELS[self.warp_index]
+        return SPEEDS[self.speed_index][0]
 
     def load(self, bodies, view_radius):
         """Replace the world and frame it so view_radius metres fit on screen."""
@@ -97,8 +134,11 @@ class SpaceScene:
         center = max(bodies, key=lambda b: b.mass).pos if bodies else pygame.Vector2(0, 0)
         self._center_on_point(center)
 
-    def time_label(self):
-        return f"T+ {fmt_time(self.sim.t)}"
+    def date_text(self):
+        return f"Elapsed: {fmt_duration_words(self.sim.t)}" if self.sim.t > 0 else "Start"
+
+    def help_groups(self):
+        return BASE_HELP
 
     # -- camera helpers -----------------------------------------------------
     def _center_on_point(self, pos):
@@ -125,14 +165,18 @@ class SpaceScene:
         self.inspector.set_selected(self.follow_target)
 
     def _pick_body_at_screen(self, screen_pos):
+        """Body under the cursor. When several overlap on screen (Earth and Moon zoomed out), take the heaviest."""
         p = pygame.Vector2(screen_pos)
-        best, best_d = None, 1e18
+        hits = []
         for b in self.bodies:
             sp = world_to_screen(b.pos, self.camera_offset, self.zoom)
             d = (sp - p).length()
-            if d <= max(8, b.screen_radius(self.zoom) + 6) and d < best_d:
-                best, best_d = b, d
-        return best
+            if d <= max(10, b.screen_radius(self.zoom) + 8):
+                hits.append((d, b))
+        if not hits:
+            return None
+        nearest = min(d for d, _ in hits)
+        return max((b for d, b in hits if d <= nearest + 6), key=lambda b: b.mass)
 
     def _double_clicked(self, body):
         now = pygame.time.get_ticks()
@@ -150,12 +194,22 @@ class SpaceScene:
         self.pause_menu.close()
         self.paused = self._paused_before_menu
 
+    def _over_ui(self, pos):
+        return self.timebar.rect.collidepoint(pos) or self.inspector.contains(pos)
+
     # -- input ----------------------------------------------------------------
     def handle_scene_event(self, event):
         """Scene-specific input. Return True if consumed."""
         return False
 
     def handle_event(self, event):
+        if self.hud.show_help:
+            if event.type == pygame.KEYDOWN and event.key in (pygame.K_h, pygame.K_TAB, pygame.K_ESCAPE):
+                self.hud.show_help = False
+            elif event.type == pygame.MOUSEBUTTONDOWN:
+                self.hud.show_help = False
+            return None
+
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.pause_menu.open:
                 self._close_pause_menu()
@@ -169,8 +223,18 @@ class SpaceScene:
                 self._close_pause_menu()
             return action if action in ("MENU", "QUIT") else None
 
+        action = self.timebar.handle_event(event)
+        if action == "SLOWER":
+            self.speed_index = max(0, self.speed_index - 1)
+        elif action == "FASTER":
+            self.speed_index = min(len(SPEEDS) - 1, self.speed_index + 1)
+        elif action == "PAUSE":
+            self.paused = not self.paused
+        if action:
+            return None
+
         if self.inspector.handle_event(event):
-            # Velocity or thruster edits are outside gravity: re-baseline the integrator.
+            # Velocity or engine edits are outside gravity: re-baseline the integrator.
             self.sim.invalidate()
             return None
 
@@ -179,10 +243,10 @@ class SpaceScene:
 
         if event.type == pygame.KEYDOWN:
             k = event.key
-            if k == pygame.K_h:
-                self.hud.toggle()
-            elif k == pygame.K_TAB:
-                self.hud.toggle_controls()
+            if k in (pygame.K_h, pygame.K_TAB):
+                self.hud.toggle_help()
+            elif k == pygame.K_i:
+                self.inspector.details = not self.inspector.details
             elif k == pygame.K_SPACE:
                 self.paused = not self.paused
             elif k == pygame.K_l:
@@ -190,9 +254,9 @@ class SpaceScene:
             elif k == pygame.K_t:
                 self.show_trails = not self.show_trails
             elif k in (pygame.K_RIGHTBRACKET, pygame.K_PERIOD):
-                self.warp_index = min(len(WARP_LEVELS) - 1, self.warp_index + 1)
+                self.speed_index = min(len(SPEEDS) - 1, self.speed_index + 1)
             elif k in (pygame.K_LEFTBRACKET, pygame.K_COMMA):
-                self.warp_index = max(0, self.warp_index - 1)
+                self.speed_index = max(0, self.speed_index - 1)
             elif k == pygame.K_f:
                 self._cycle_follow()
             elif k == pygame.K_c:
@@ -213,7 +277,7 @@ class SpaceScene:
             self.camera_offset += before - after
 
         if event.type == pygame.MOUSEMOTION:
-            self.hover_target = self._pick_body_at_screen(event.pos)
+            self.hover_target = None if self._over_ui(event.pos) else self._pick_body_at_screen(event.pos)
             if self.panning:
                 delta = pygame.Vector2(event.pos) - self.pan_start_screen
                 self.camera_offset = self.pan_start_offset - delta / self.zoom
@@ -238,13 +302,19 @@ class SpaceScene:
         return None
 
     # -- simulation -------------------------------------------------------------
+    def _apply_engines(self):
+        for b in self.bodies:
+            if b.engine:
+                b.user_acc = prograde(b, self.primaries.get(b)) * b.engine
+            elif b.user_acc.x or b.user_acc.y:
+                b.user_acc.update(0, 0)
+
     def update(self, dt):
         ui_dt = max(0.0, min(1 / 30, dt))
 
         if not self.paused:
+            self._apply_engines()
             self.sim.advance(dt, self.warp)
-            shown = self.sim.achieved_warp if self.sim.cpu_limited else self.warp
-            self._warp_shown += (shown - self._warp_shown) * 0.1
 
             if self.despawn_distance:
                 kept = remove_far_bodies(self.bodies, self.despawn_distance)
@@ -269,7 +339,7 @@ class SpaceScene:
 
         if self.follow_target is not None:
             # Move rigidly with the target, then ease out any remaining offset.
-            # Pure easing lags behind fast bodies at high warp and loses them when zoomed in.
+            # Pure easing lags behind fast bodies at high speed and loses them when zoomed in.
             if self._follow_ref is not None and self._follow_ref[0] is self.follow_target:
                 self.camera_offset += self.follow_target.pos - self._follow_ref[1]
             self._follow_ref = (self.follow_target, self.follow_target.pos.copy())
@@ -292,6 +362,7 @@ class SpaceScene:
     def _draw_labels(self, screen):
         if not self.show_labels:
             return
+        f = ui.font(13, "semibold")
         for body in self.bodies:
             if not body.name:
                 continue
@@ -301,11 +372,14 @@ class SpaceScene:
             primary = self.primaries.get(body)
             if primary is not None and (body.pos - primary.pos).length() * self.zoom < 20:
                 continue  # would sit on top of its primary's label
-            r = body.screen_radius(self.zoom)
-            label = self.font_label.render(body.name, True, (205, 205, 205))
-            shadow = self.font_label.render(body.name, True, (20, 20, 25))
+            r = min(body.screen_radius(self.zoom), 2000)
+            selected = body is self.inspector.selected or body is self.follow_target
+            gap = 12 if selected else 4
+            col = ui.TEXT if (selected or body is self.hover_target) else ui.TEXT_DIM
+            label = f.render(body.name, True, col)
+            shadow = f.render(body.name, True, (0, 0, 0))
             x = int(sp.x - label.get_width() // 2)
-            y = int(sp.y - r - 14)
+            y = int(sp.y - r - gap - label.get_height())
             screen.blit(shadow, (x + 1, y + 1))
             screen.blit(label, (x, y))
 
@@ -324,13 +398,12 @@ class SpaceScene:
     def _draw_scale_bar(self, screen):
         length_m = scale_bar(self.zoom)
         px = length_m * self.zoom
-        x0, y0 = 20, self.h - 24
-        col = (200, 200, 200)
+        x0, y0 = 24, self.h - 26
+        col = ui.TEXT_DIM
         pygame.draw.line(screen, col, (x0, y0), (x0 + px, y0), 1)
         pygame.draw.line(screen, col, (x0, y0 - 5), (x0, y0 + 5), 1)
         pygame.draw.line(screen, col, (x0 + px, y0 - 5), (x0 + px, y0 + 5), 1)
-        t = self.font_label.render(fmt_distance(length_m, trim=True), True, col)
-        screen.blit(t, (x0 + px + 8, y0 - t.get_height() // 2))
+        ui.text(screen, fmt_distance(length_m, trim=True), (x0 + px + 10, y0), 13, col, anchor="midleft")
 
     def _draw_ring(self, screen, body, extra, color, width):
         sp = world_to_screen(body.pos, self.camera_offset, self.zoom)
@@ -351,12 +424,12 @@ class SpaceScene:
         self._draw_labels(screen)
 
         if self.hover_target is not None and self.hover_target is not self.follow_target:
-            self._draw_ring(screen, self.hover_target, 10, (180, 180, 180), 1)
+            self._draw_ring(screen, self.hover_target, 8, (180, 180, 180), 1)
         if self.follow_target is not None:
-            self._draw_ring(screen, self.follow_target, 8, (240, 240, 240), 2)
+            self._draw_ring(screen, self.follow_target, 7, (240, 240, 240), 2)
 
         sel = self.inspector.selected
-        if sel is not None:
+        if sel is not None and self.inspector.show_arrows:
             primary = self.primaries.get(sel)
             rel_vel = v_ref = a_ref = None
             el = body_elements(sel, primary)
@@ -365,39 +438,32 @@ class SpaceScene:
                 v_ref = circular_speed(el["mu"], el["r"])
                 a_ref = el["mu"] / (el["r"] ** 2)
             sel.draw_vectors(
-                screen, self.camera_offset, self.zoom,
-                show_vel=self.inspector.show_velocity_vector,
-                show_acc=self.inspector.show_acceleration_vector,
+                screen, self.camera_offset, self.zoom, show_vel=True, show_acc=True,
                 rel_vel=rel_vel, v_ref=v_ref, a_ref=a_ref,
             )
 
         self._draw_scale_bar(screen)
 
-    def common_status(self):
-        warp = f"Warp ×{fmt_warp(self.warp)} ({fmt_time(self.warp)}/s)"
-        if self.sim.cpu_limited:
-            warp += f" → ×{fmt_warp(float(f'{self._warp_shown:.2g}'))} (CPU limit)"
-        step = f"Step {fmt_time(self.sim.last_dt)}" if self.sim.last_dt else ""
+    def science_lines(self):
         drift = self.sim.energy_drift()
-        drift_txt = "n/a (thrusters on)" if drift is None and any(
-            b.user_acc.length_squared() > 0 for b in self.bodies
-        ) else ("n/a" if drift is None else f"{drift:+.1e}")
-        follow = "Off" if self.follow_target is None else (self.follow_target.name or "Object")
+        if drift is None:
+            drift_txt = "n/a while engines run" if any(b.engine for b in self.bodies) else "n/a"
+        else:
+            drift_txt = f"{drift:+.1e}"
         return [
-            f"{self.time_label()}   {warp}   {step}",
-            f"Energy drift {drift_txt}   Bodies {len(self.bodies)}   Follow {follow}"
-            + ("   PAUSED" if self.paused else ""),
+            f"Step {fmt_time(self.sim.last_dt)}  ·  {len(self.bodies)} bodies",
+            f"Energy drift {drift_txt}",
         ]
 
-    def draw_overlays(self, screen, status, controls):
-        right_margin = self.inspector.panel_w + 30 if self.inspector.selected is not None else 0
-        if right_margin > 0:
-            clip_w = max(200, screen.get_width() - right_margin - 10)
-            screen.set_clip(pygame.Rect(0, 0, clip_w, screen.get_height()))
-        else:
-            screen.set_clip(None)
-        self.hud.draw(screen, self.title, status, controls_line=controls, right_margin=right_margin)
-        screen.set_clip(None)
+    def draw_overlays(self, screen):
+        extra = self.science_lines() if self.inspector.details else ()
+        self.hud.draw(screen, self.title, self.subtitle, extra)
+
+        warning = None
+        if self.sim.cpu_limited and not self.paused:
+            warning = f"Computer can't keep up: running at about 1 s = {fmt_duration_words(self.sim.achieved_warp)}"
+        self.timebar.draw(screen, self.date_text(), SPEEDS[self.speed_index][1], self.paused, warning)
 
         self.inspector.draw(screen)
+        self.hud.draw_help(screen, self.help_groups())
         self.pause_menu.draw(screen, title="OPTIONS")
