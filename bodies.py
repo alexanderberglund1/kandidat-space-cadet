@@ -1,64 +1,79 @@
+import math
+from collections import deque
+
 import pygame
+
+from camera import draw_polyline
+
+TRAIL_POINTS = 400
+ARROW_REF_PX = 70   # arrow length that means "1x reference"
+ARROW_MAX_PX = 220
 
 
 class Body:
-    def __init__(self, pos, vel, mass, radius, color, is_star=False, name=None):
+    """A point mass with a physical radius, in SI units (m, kg, m/s).
+
+    min_px keeps it visible when its real size is far below one pixel,
+    which at solar-system scale is almost always.
+    """
+
+    def __init__(self, pos, vel, mass, radius, color, is_star=False, name=None, min_px=3):
         self.pos = pygame.Vector2(pos)
         self.vel = pygame.Vector2(vel)
-        self.mass = mass
-        self.radius = radius
+        self.mass = float(mass)
+        self.radius = float(radius)
         self.color = color
         self.is_star = is_star
         self.name = name
+        self.min_px = min_px
 
-        self.trail = []
-        self.trail_timer = 0.0
+        self.trail = deque(maxlen=TRAIL_POINTS)
+        self._trail_t = None
 
-        self.last_acc = pygame.Vector2(0, 0)
+        self.acc = pygame.Vector2(0, 0)       # gravity only
+        self.last_acc = pygame.Vector2(0, 0)  # gravity + thrusters
+        self.user_acc = pygame.Vector2(0, 0)  # thrusters, m/s^2
 
-        
-        self.user_acc = pygame.Vector2(0, 0)
+    def screen_radius(self, zoom):
+        return max(self.min_px, self.radius * zoom)
 
-    def apply_force(self, force, dt):
-        if self.mass <= 0:
-            self.last_acc.update(0, 0)
-            return
+    def record_trail(self, t, interval):
+        if self._trail_t is None or t - self._trail_t >= interval or t < self._trail_t:
+            self.trail.append((self.pos.x, self.pos.y))
+            self._trail_t = t
 
-        acc = (force / self.mass) + self.user_acc
-        self.vel += acc * dt
-        self.last_acc = acc
-
-    def update(self, dt):
-        self.pos += self.vel * dt
-
-        self.trail_timer += dt
-        if self.trail_timer >= 0.05:
-            self.trail.append(self.pos.copy())
-            self.trail_timer = 0.0
-            if len(self.trail) > 200:
-                self.trail.pop(0)
+    def clear_trail(self):
+        self.trail.clear()
+        self._trail_t = None
 
     def draw(self, screen, camera_offset, zoom, draw_trail=True):
+        ox, oy = camera_offset.x, camera_offset.y
         if draw_trail and len(self.trail) > 1:
-            pts = [((p - camera_offset) * zoom) for p in self.trail]
-            pygame.draw.lines(screen, self.color, False, pts, 1)
+            pts = [((x - ox) * zoom, (y - oy) * zoom) for x, y in self.trail]
+            pts.append(((self.pos.x - ox) * zoom, (self.pos.y - oy) * zoom))
+            draw_polyline(screen, self.color, pts, 1)
 
-        sp = (self.pos - camera_offset) * zoom
-        r = max(1, int(self.radius * zoom))
-        pygame.draw.circle(screen, self.color, (int(sp.x), int(sp.y)), r)
+        sx = (self.pos.x - ox) * zoom
+        sy = (self.pos.y - oy) * zoom
+        r = self.screen_radius(zoom)
+        w, h = screen.get_size()
+        if sx + r < 0 or sy + r < 0 or sx - r > w or sy - r > h:
+            return
+        if r > 3000:
+            _draw_huge_disc(screen, self.color, sx, sy, r)
+            return
+        pygame.draw.circle(screen, self.color, (int(sx), int(sy)), max(1, int(r)))
 
-    def _draw_arrow(self, screen, start, vec, color, width=2, max_len=220):
+    def _draw_arrow(self, screen, start, vec, color, width=2):
         length = vec.length()
         if length < 1e-6:
             return
-
-        if length > max_len:
-            vec = vec * (max_len / length)
+        if length > ARROW_MAX_PX:
+            vec = vec * (ARROW_MAX_PX / length)
 
         end = start + vec
         pygame.draw.line(screen, color, (int(start.x), int(start.y)), (int(end.x), int(end.y)), width)
 
-        
         ang = vec.as_polar()[1]
         left = pygame.Vector2(12, 0).rotate(ang + 150)
         right = pygame.Vector2(12, 0).rotate(ang - 150)
@@ -67,13 +82,56 @@ class Body:
         pygame.draw.line(screen, color, (int(end.x), int(end.y)), (int(p1.x), int(p1.y)), width)
         pygame.draw.line(screen, color, (int(end.x), int(end.y)), (int(p2.x), int(p2.y)), width)
 
-    def draw_vectors(self, screen, camera_offset, zoom, show_vel, show_acc):
+    def draw_vectors(self, screen, camera_offset, zoom, show_vel, show_acc, rel_vel=None, v_ref=None, a_ref=None):
+        """Arrows scaled against a physical reference, so they read the same at any zoom.
+
+        Velocity: ARROW_REF_PX = circular speed around the primary.
+        Acceleration: ARROW_REF_PX = the primary's gravity alone.
+        """
         origin = (self.pos - camera_offset) * zoom
+        if not (-1e5 < origin.x < 1e5 and -1e5 < origin.y < 1e5):
+            return
 
         if show_vel:
-            v_screen = self.vel * (0.12 * zoom)
-            self._draw_arrow(screen, origin, v_screen, (120, 220, 160), width=2, max_len=220)
+            v = rel_vel if rel_vel is not None else self.vel
+            if v.length() > 0:
+                scale = ARROW_REF_PX / v_ref if v_ref else ARROW_REF_PX / v.length()
+                self._draw_arrow(screen, origin, v * scale, (120, 220, 160))
 
-        if show_acc:
-            a_screen = self.last_acc * (6.0 * zoom)
-            self._draw_arrow(screen, origin, a_screen, (255, 120, 120), width=2, max_len=220)
+        if show_acc and self.last_acc.length() > 0:
+            a = self.last_acc
+            scale = ARROW_REF_PX / a_ref if a_ref else ARROW_REF_PX / a.length()
+            self._draw_arrow(screen, origin, a * scale, (255, 120, 120))
+
+
+def _draw_huge_disc(screen, color, cx, cy, r):
+    """Disc far larger than the screen: draw only the arc near the screen as a polygon."""
+    w, h = screen.get_size()
+    corners = [(0, 0), (w, 0), (0, h), (w, h)]
+    if all((x - cx) ** 2 + (y - cy) ** 2 <= r * r for x, y in corners):
+        screen.fill(color)
+        return
+
+    # Angular window that covers the screen, seen from the disc centre.
+    mid = math.atan2(h / 2 - cy, w / 2 - cx)
+    half = 0.0
+    for x, y in corners:
+        d = math.atan2(y - cy, x - cx) - mid
+        d = (d + math.pi) % (2 * math.pi) - math.pi
+        half = max(half, abs(d))
+    half = min(math.pi, half * 1.2 + 1e-4)
+
+    depth = 2 * (w + h)
+    inner = max(0.0, r - depth)
+    n = 96
+    outer_pts, inner_pts = [], []
+    for k in range(n + 1):
+        a = mid - half + 2 * half * k / n
+        ca, sa = math.cos(a), math.sin(a)
+        outer_pts.append((cx + r * ca, cy + r * sa))
+        inner_pts.append((cx + inner * ca, cy + inner * sa))
+    poly = outer_pts + inner_pts[::-1]
+    # Shift into a small coordinate range relative to the screen before handing to pygame.
+    lim = 4 * (w + h)
+    poly = [(max(-lim, min(lim, x)), max(-lim, min(lim, y))) for x, y in poly]
+    pygame.draw.polygon(screen, color, poly)

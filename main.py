@@ -1,7 +1,6 @@
 import sys
 import pygame
 
-from physics import compute_gravity
 from scenes.menu import MenuScene
 from scenes.sandbox import SandboxScene
 from scenes.demo import DemoScene
@@ -76,7 +75,7 @@ def main():
             menu.draw(screen)
 
         elif state == "SANDBOX":
-            sandbox.update(dt, compute_gravity)
+            sandbox.update(dt)
             sandbox.draw(screen)
 
         elif state == "DEMO":

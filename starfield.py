@@ -40,9 +40,9 @@ class Starfield:
         ox, oy = w * 0.5, h * 0.5
 
         for x, y, size, alpha, parallax in self.stars:
-            
-            sx = ((x - cx * parallax) - ox) * zoom + ox
-            sy = ((y - cy * parallax) - oy) * zoom + oy
+            # Wrap so the field tiles forever, however far the camera pans.
+            sx = ((x - cx * parallax + 2 * w) % (5 * w) - 2 * w - ox) * zoom + ox
+            sy = ((y - cy * parallax + 2 * h) % (5 * h) - 2 * h - oy) * zoom + oy
 
             if sx < -10 or sy < -10 or sx > w + 10 or sy > h + 10:
                 continue

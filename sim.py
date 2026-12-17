@@ -1,75 +1,35 @@
-from bodies import Body
+"""World housekeeping: collisions and despawning. All values in SI units."""
 
 
-def resolve_collisions(bodies):
-    new_bodies = []
-    merged = set()
+def merge_pair(bodies, i, j):
+    """Perfectly inelastic merge of bodies[i] and bodies[j].
 
-    for i in range(len(bodies)):
-        if i in merged:
-            continue
+    Mass and momentum are conserved, volume is conserved for the radius.
+    The heavier body survives and is edited in place, so anything that
+    follows or inspects it keeps working. A star swallowing a planet
+    keeps its own radius.
+    """
+    a, b = bodies[i], bodies[j]
+    big, small = (a, b) if a.mass >= b.mass else (b, a)
 
-        a = bodies[i]
+    total = big.mass + small.mass
+    if total > 0:
+        big.vel = (big.vel * big.mass + small.vel * small.mass) / total
+        big.pos = (big.pos * big.mass + small.pos * small.mass) / total
+    if not big.is_star:
+        big.radius = (big.radius ** 3 + small.radius ** 3) ** (1.0 / 3.0)
+    big.is_star = big.is_star or small.is_star
+    big.mass = total
+    big.min_px = max(big.min_px, small.min_px)
 
-        for j in range(i + 1, len(bodies)):
-            if j in merged:
-                continue
-
-            b = bodies[j]
-
-            # stjärna + stjärna
-            if a.is_star and b.is_star:
-                continue
-
-            dist = (b.pos - a.pos).length()
-            if dist > a.radius + b.radius:
-                continue
-
-            # stjärna absorberar planet
-            if a.is_star and not b.is_star:
-                merged.add(j)
-                continue
-            if b.is_star and not a.is_star:
-                merged.add(i)
-                a = b
-                continue
-
-            # planet + planet -> slå ihop
-            total_mass = a.mass + b.mass
-            if total_mass == 0:
-                continue
-
-            new_vel = (a.vel * a.mass + b.vel * b.mass) / total_mass
-            new_pos = (a.pos * a.mass + b.pos * b.mass) / total_mass
-            new_radius = int((a.radius ** 3 + b.radius ** 3) ** (1 / 3))
-            color = a.color if a.mass >= b.mass else b.color
-            name = a.name if (a.mass >= b.mass) else b.name
-
-            a = Body(new_pos, new_vel, total_mass, new_radius, color, name=name)
-            merged.add(j)
-
-        new_bodies.append(a)
-
-    return new_bodies
+    return [x for x in bodies if x is not small]
 
 
-def remove_far_bodies(bodies, despawn_distance=4000):
+def remove_far_bodies(bodies, despawn_distance):
+    """Drop non-star bodies farther than despawn_distance (m) from the most massive body."""
     if not bodies:
         return bodies
 
-    center = None
-    for b in bodies:
-        if b.is_star:
-            center = b.pos
-            break
-    if center is None:
-        center = bodies[0].pos
-
-    kept = []
-    for b in bodies:
-        if b.is_star:
-            kept.append(b)
-            continue
-        if (b.pos - center).length() < despawn_distance:
-            kept.append(b)
-    return kept
+    center = max(bodies, key=lambda b: b.mass).pos
+    limit2 = despawn_distance * despawn_distance
+    return [b for b in bodies if b.is_star or (b.pos - center).length_squared() < limit2]
