@@ -404,6 +404,9 @@ class SpaceScene:
             elif b.user_acc.x or b.user_acc.y:
                 b.user_acc.update(0, 0)
 
+    def _find_primaries(self):
+        return find_primaries(self.bodies)
+
     def update(self, dt):
         ui_dt = max(0.0, min(1 / 30, dt))
 
@@ -423,7 +426,7 @@ class SpaceScene:
         if self.hover_target is not None and self.hover_target not in self.bodies:
             self.hover_target = None
 
-        self.primaries = find_primaries(self.bodies)
+        self.primaries = self._find_primaries()
         self.soi = soi_radii(self.primaries)
         self.inspector.set_context(self.primaries)
 

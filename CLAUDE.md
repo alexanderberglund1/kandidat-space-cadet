@@ -13,7 +13,7 @@ are still at v0.5.0. No v0.6 tag, exe, GitHub release, devlog or website update 
 The fixes after the second playtest are a later commit on the same branch, also not pushed.
 
 Done in v0.6:
-- Three missions (raise orbit, orbit the Moon, reach Mars), burn planner, "Suggest a burn".
+- Four missions (raise orbit, orbit the Moon, fly past Mars, orbit Mars), burn planner, "Suggest a burn".
 - After the user's first playtest (burns missed, camera flew away, Earth was a plain
   blue disc, UI not authentic): the probe now flies the exact path shown, the Moon
   arrival pauses and suggests the braking burn, the camera is tied to a body, planets
@@ -26,8 +26,12 @@ Done in v0.6:
   trail is recorded from the exact path (`Flight._record_trail`), smooth at any time speed.
 - Mars now completes at the closest point (not at 500 000 km on the way in), the view moves
   closer as you pass, and the probe is "Approaching" / "Leaving" instead of "Escaping".
-- The user expected to brake into orbit at Mars; the mission is a fly-by and now says so.
-  A Mars orbit mission is proposed, not decided (about 1.57 km/s delta-v is left on arrival).
+- The user expected to brake into orbit at Mars; that mission is a fly-by and now says so.
+- New fourth mission "Orbit Mars", asked for by the user, built on the Moon flow: missions
+  with `"orbit": True` pause on arrival and suggest the braking burn. Bigger probe
+  (5 500 kg fuel, 45 kN), ends with about 5% fuel (1.4 km/s). Not yet played by the user.
+- Fixed: at 1 s = 1 year the probe flew past Mars, because scene and path measured the
+  sphere of influence differently. In missions the probe's primary comes from `Flight.eph`.
 
 Tested by script: all missions won with only "Suggest a burn"; plan and flight agree
 within about 1 km for Moon and Mars at five time speeds each; no camera drift;
@@ -114,7 +118,7 @@ Update or remove this section when that changes.
 | v0.3.0 | 2025-12-25 | Menus, pause overlay, inspector, thrusters, Galaxy Demo |
 | v0.4.0 | 2026-01-02 | Energy and orbital parameters in the inspector (game units) |
 | v0.5.0 | 2026-12-17 | Real physics: SI units, leapfrog, honest time warp, real Solar System, SOI primaries, Kepler conic previews. New friendly UI, default speed 1 s = 1 day. Fixed: inspector +/- shared a hitbox, camera lost fast bodies, pause menu overflow |
-| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, reach Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Real planet pictures, flight-console UI, smooth body-anchored camera, resizable window. Menu uses `ui.py` fonts, Pluto is a dwarf planet |
+| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, fly past Mars, orbit Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Real planet pictures, flight-console UI, smooth body-anchored camera, resizable window. Menu uses `ui.py` fonts, Pluto is a dwarf planet |
 
 Known limits after v0.6: 2D only (inclinations dropped), no relativity, Moon
 starts circular at an arbitrary phase, very eccentric orbits drift ~2e-4 over
@@ -123,7 +127,7 @@ One planned burn at a time.
 
 ## Roadmap
 
-1. **More missions:** Jupiter slingshot, Mars orbit, launch from the ground (needs an
+1. **More missions:** Jupiter slingshot, launch from the ground (needs an
    atmosphere), several planned burns in a row.
 2. **Science lab scenarios:** Kepler's third law, Lagrange points, binary stars,
    three-body chaos, asteroid belt and Jupiter; record data, graphs, CSV export.

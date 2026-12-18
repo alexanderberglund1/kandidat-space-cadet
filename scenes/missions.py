@@ -31,6 +31,7 @@ MISSIONS = [
         "brief": ["Fly 384 000 km to the Moon,", "then brake so its gravity", "can catch you."],
         "steps": ["Set a course for the Moon", "Enter the Moon's gravity", "Brake into orbit around it"],
         "target": "Moon", "start_day": 0, "trip": 6.5e8, "horizon": 12 * DAY,
+        "orbit": True,   # the goal is to stay, so a braking burn is needed
     },
     {
         "key": "mars", "name": "Reach Mars", "tag": "Launch window of April 2001",
@@ -38,6 +39,15 @@ MISSIONS = [
         "steps": ["Set a course for Mars", "Leave Earth's gravity behind", "Fly past Mars, within 500 000 km"],
         # 7 April 2001, the day NASA launched Mars Odyssey.
         "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
+    },
+    {
+        "key": "mars_orbit", "name": "Orbit Mars", "tag": "Like Mars Odyssey, 2001",
+        "brief": ["Pass low over Mars, then brake", "hard so it can catch you. You", "get a bigger rocket this time."],
+        "steps": ["Set a course for Mars", "Enter Mars's gravity", "Brake into orbit around it"],
+        "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
+        "orbit": True,
+        # Leaving Earth and stopping at Mars takes about 6.5 km/s, twice the fly-by.
+        "probe": {"fuel": 5500.0, "thrust": 45e3},
     },
 ]
 
@@ -128,7 +138,8 @@ class MissionScene(SpaceScene):
         self.target = next((b for b in bodies if b.name == m["target"]), None)
         r = R_EARTH + PARKING_ALTITUDE
         v = circular_speed(G * self.earth.mass, r)
-        self.probe = Probe(self.earth.pos + pygame.Vector2(r, 0), self.earth.vel + pygame.Vector2(0, -v))
+        self.probe = Probe(self.earth.pos + pygame.Vector2(r, 0), self.earth.vel + pygame.Vector2(0, -v),
+                           **m.get("probe", {}))
         self._reset_flight()
 
         self.load(bodies + [self.probe], view_radius=1.4 * r)
@@ -175,6 +186,20 @@ class MissionScene(SpaceScene):
     def target_index(self):
         return self.planets.index(self.target) if self.target is not None else None
 
+    @property
+    def stopping(self):
+        """True when the goal is an orbit around the target, not just a pass."""
+        return self.mission.get("orbit", False)
+
+    def _find_primaries(self):
+        """The probe's primary comes from the same forecast as its path. Measured any other way, the two
+        disagree for a while about when it has arrived, and at high speed it sails past the target."""
+        primaries = super()._find_primaries()
+        if self.flying:
+            p = self.probe.pos
+            primaries[self.probe] = self.planets[self.eph.primary(self.sim.t, p.x, p.y)]
+        return primaries
+
     def _primary(self):
         return self.primaries.get(self.probe)
 
@@ -190,7 +215,7 @@ class MissionScene(SpaceScene):
             radius = self.mission["trip"]
         else:
             follow = self.target
-            radius = 1.2e7 if follow.name == "Moon" else 4e8
+            radius = 1.2e7 if follow.name == "Moon" else 1.8e7 if self.stopping else 4e8
         self.glide_to(follow, 0.45 * min(self.w, self.h) / radius, seconds=1e-6 if jump else None)
 
     def _frame_body(self):
@@ -337,21 +362,20 @@ class MissionScene(SpaceScene):
 
         ti = self.target_index
         target = self.target
-        moon = target.name == "Moon"
 
-        if not moon and self.result == "WON":
+        if not self.stopping and self.target is not None and self.result == "WON":
             return None, "You have flown past Mars, so this mission is done. It doesn't stop there.", None
 
         pass_d, pass_t = path.closest()
         safe = pass_d > target.radius * 1.02
         if (here is target and safe) or (pass_t > now and safe and pass_d < 0.5 * eph.soi[ti]):
-            if not moon:
+            if not self.stopping:
                 return None, "You are on course. This mission flies past Mars without stopping, so no braking burn is needed.", "TRIP"
             el = eph.elements(path.states[0], ti) if here is target else None
             if el is not None and el["ra"] is not None and el["ra"] < 0.6 * eph.soi[ti]:
-                return None, "You are already in orbit around the Moon.", "TARGET"
+                return None, f"You are already in orbit around {the(target)}.", "TARGET"
             if here is target and eph.relative(path.states[0], ti)[0].length() > 0.5 * eph.soi[ti] and pass_t <= now + MINUTE:
-                return None, "You have flown past the Moon. Press Start over to try again.", None
+                return None, f"You have flown past {the(target)}. Press Start over to try again.", None
             t, node = max(pass_t, now + MINUTE), None
             for _ in range(3):  # leave time for the first half of the burn
                 node = self._round_orbit(path, t, ti)
@@ -362,12 +386,12 @@ class MissionScene(SpaceScene):
                     break
                 t = now + 30 + 1.2 * (node.t - burn.t_start)
             if node is None or burn.fuel >= probe.fuel:
-                return None, "Not enough fuel left to stop at the Moon. Press Start over to try again.", None
+                return None, f"Not enough fuel left to stop at {the(target)}. Press Start over to try again.", None
             if here is target and pass_t <= now + 1:
-                return node, "You are past the closest point. Brake as soon as you can, before the Moon lets go.", "TARGET"
-            return node, "Brake here, at the closest point, and the Moon's gravity catches you.", "TARGET"
+                return node, f"You are past the closest point. Brake as soon as you can, before {the(target)} lets go.", "TARGET"
+            return node, f"Brake here, at the closest point, and {the(target)}'s gravity catches you.", "TARGET"
 
-        aim, tol = (target.radius + 2e6, 1e6) if moon else (4e7, 2e7)
+        aim, tol = (target.radius + 2e6, 1e6) if self.stopping else (4e7, 2e7)
         if here is self.earth and el["period"] and el["period"] < DAY:
             found = yield from suggest_transfer(probe, path, ti, aim, tol)
             why = f"Speeding up here swings you out to meet {the(target)} when it arrives."
@@ -450,11 +474,11 @@ class MissionScene(SpaceScene):
             return primary is self.earth and bound and (el["ra"] if k == 0 else el["rp"]) >= R_EARTH + 2e6
 
         if k == 0:
-            limit = 0.5 * self.eph.soi[self.target_index] if key == "moon" else 5e8
+            limit = 0.5 * self.eph.soi[self.target_index] if self.stopping else 5e8
             near = self.path.closest(self.sim.t)
             return primary is self.target or near[0] < limit
-        if key == "moon":
-            # The Moon's grip is weak far out, so ask for an orbit that will last.
+        if self.stopping:
+            # The target's grip is weak far out, so ask for an orbit that will last.
             return primary is self.target and (k == 1 or (
                 bound and el["ra"] < 0.6 * self.eph.soi[i] and el["rp"] > 1.005 * self.target.radius))
         if k == 1:
@@ -508,13 +532,13 @@ class MissionScene(SpaceScene):
             self._near_target = True
             self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600 if self.target.name == "Moon" else HOUR))
             self.set_view("TARGET")
-            if self.target.name == "Moon" and burn is None and self.node is None:
+            if self.stopping and burn is None and self.node is None:
                 # Easy to sail straight past: stop the clock and show the burn that's needed.
                 self.suggest()
             else:
                 self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
 
-        if (self._near_target and not self._closed_in and self.target.name != "Moon"
+        if (self._near_target and not self._closed_in and not self.stopping
                 and (self.probe.pos - self.target.pos).length() < 1.2e8):
             self._closed_in = True
             if self.follow_target is self.target:
