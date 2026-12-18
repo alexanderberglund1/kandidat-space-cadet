@@ -169,7 +169,7 @@ One planned burn at a time.
 2. Update `src/index.njk` (status list, the direct release + download links in `tpl-builds`, "Latest: vX.Y.Z released on GitHub.",
    `footer_right`) and the NEW BUILD lines in `src/assets/terminal.js`.
 3. `npm run build`, then `git add src docs`, commit, `git push origin main`.
-4. Verify live with curl after ~60 s (post URL, homepage "Latest:" line).
+4. Verify live with `curl -L` after ~60 s; the domain redirects to www.spacecadet.world (post URL, homepage "Latest:" line).
 
 ## Website ideas (not started)
 
