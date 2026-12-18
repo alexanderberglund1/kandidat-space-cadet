@@ -86,6 +86,9 @@ def create_solar_system():
         bodies.append(Body(pos + r_rel * f_earth, vel + v_rel_vec * f_earth, MOON_MASS, MOON_RADIUS,
                            (200, 200, 200), name="Moon", min_px=2))
 
+    for b in bodies[1:]:
+        b.art = b.name.lower()
+
     # Put the system's centre of mass at rest, so the whole thing doesn't drift off screen.
     total_m = sum(b.mass for b in bodies)
     p = sum((b.vel * b.mass for b in bodies), pygame.Vector2(0, 0))

@@ -446,8 +446,8 @@ class MenuScene:
 
         if hovered:
             box = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-            pygame.draw.rect(box, (255, 255, 255, 18), (0, 0, r.w, r.h), border_radius=12)
-            pygame.draw.rect(box, (255, 255, 255, 45), (0, 0, r.w, r.h), width=1, border_radius=12)
+            pygame.draw.rect(box, (255, 255, 255, 18), (0, 0, r.w, r.h))
+            pygame.draw.rect(box, (255, 255, 255, 45), (0, 0, r.w, r.h), width=1)
             screen.blit(box, (r.x, r.y))
 
         screen.blit(surf, (x, y))

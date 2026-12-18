@@ -26,12 +26,6 @@ def desired_camera_offset_for_target(target_pos, screen_size, zoom):
     return pygame.Vector2(target_pos) - half
 
 
-def smooth_follow(camera_offset, target_pos, screen_size, zoom, dt, strength=10.0):
-    desired = desired_camera_offset_for_target(target_pos, screen_size, zoom)
-    alpha = 1.0 - math.exp(-strength * max(0.0, dt))
-    return camera_offset + (desired - camera_offset) * alpha
-
-
 def scale_bar(zoom, target_px=120, au=1.495978707e11):
     """A distance in metres, round in the unit it will be shown in (AU or m), about target_px wide."""
     raw = target_px / zoom

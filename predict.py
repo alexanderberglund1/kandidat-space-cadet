@@ -41,6 +41,7 @@ class Ephemeris:
                    [b.vel.x for b in bodies], [b.vel.y for b in bodies])
         self._a = _accelerations(self._s[0], self._s[1], self.gms, self.radii)[:2]
         self.segs = []
+        self.dropped = 0        # old steps thrown away to save memory
 
     def _extend(self):
         x0, y0, vx0, vy0 = self._s
@@ -67,10 +68,17 @@ class Ephemeris:
         self._a = (ax, ay)
 
     def _seg(self, t):
-        k = max(0, int((t - self.t0) / EPH_STEP))
-        while k >= len(self.segs):
+        k = max(self.dropped, int((t - self.t0) / EPH_STEP))
+        while k - self.dropped >= len(self.segs):
             self._extend()
-        return self.segs[k], t - self.t0 - k * EPH_STEP
+        return self.segs[k - self.dropped], t - self.t0 - k * EPH_STEP
+
+    def forget_before(self, t):
+        n = int((t - self.t0) / EPH_STEP) - self.dropped
+        if n > 200:
+            n = min(n, len(self.segs))
+            del self.segs[:n]
+            self.dropped += n
 
     def state(self, i, t):
         seg, u = self._seg(t)
@@ -114,29 +122,97 @@ class Ephemeris:
     def elements(self, s, i):
         return elements(*self.relative(s, i), self.gms[i])
 
-    def matches(self, t, primary):
-        """True while this still agrees with the live bodies (they use other step sizes)."""
-        for i, b in enumerate(self.bodies):
-            x, y, _, _ = self.state(i, t)
-            if math.hypot(x - b.pos.x, y - b.pos.y) > (1e3 if b is primary else 2e4):
-                return False
-        return True
-
 
 class Path:
     """A predicted trajectory: states (t, x, y, vx, vy) plus what happens along it."""
 
-    def __init__(self, eph):
+    def __init__(self, eph, target=None):
         self.eph = eph
+        self.target = target       # index of the body we want to know the distance to
         self.states = []
         self.times = []
+        self.dists = []            # distance to the target at each state
         self.impact = None         # index of the body it hits
-        self.closest = None        # (distance from target's centre, time)
+        self.span = 0.0            # how far ahead it looks
         self._rel = {}
+        self._closest = None
 
     def add(self, s):
         self.states.append(s)
         self.times.append(s[0])
+        if self.target is not None:
+            px, py, _, _ = self.eph.state(self.target, s[0])
+            self.dists.append(math.hypot(s[1] - px, s[2] - py))
+
+    def index(self, t):
+        return min(max(bisect.bisect_right(self.times, t) - 1, 0), max(len(self.times) - 2, 0))
+
+    def step_at(self, t):
+        k = self.index(t)
+        return self.times[k + 1] - self.times[k] if len(self.times) > 1 else 0.0
+
+    def from_time(self, t):
+        """The same path, starting at time t."""
+        out = Path(self.eph, self.target)
+        out.impact, out.span = self.impact, self.span
+        out.add(self.state_at(t))
+        for s in self.states[self.index(t) + 1:]:
+            if s[0] > t + 1e-6:
+                out.add(s)
+        return out
+
+    def joined(self, other, t):
+        """This path until time t, then the other one."""
+        out = Path(self.eph, self.target)
+        out.impact, out.span = other.impact, other.span
+        for s in self.states:
+            if s[0] < t - 1e-6:
+                out.add(s)
+        for s in other.states:
+            out.add(s)
+        return out
+
+    def forget_before(self, t):
+        n = self.index(t) - 1
+        if n > 300:
+            del self.states[:n], self.times[:n], self.dists[:n]
+            for pts in self._rel.values():
+                del pts[:n]
+
+    def closest(self, now=None):
+        """(distance from the target's centre, time) of the closest point after `now`."""
+        if self.target is None:
+            return None
+        now = self.times[0] if now is None else now
+        c = self._closest
+        if c is not None and c[0] == self.times[-1] and c[1][1] > now:
+            return c[1]
+        k0 = self.index(now)
+        k = min(range(k0, len(self.dists)), key=self.dists.__getitem__)
+        s, best = self.states[k], self.dists[k]
+        when = s[0]
+        rel, vel = self.eph.relative(s, self.target)
+        if vel.length_squared() > 0 and k0 < k < len(self.dists) - 1:
+            # Between two steps: fly straight for a moment to find the closest point.
+            u = -rel.dot(vel) / vel.length_squared()
+            u = max(self.times[k - 1] - when, min(self.times[k + 1] - when, u))
+            best, when = (rel + vel * u).length(), when + u
+            if self.dists[k] < self.eph.soi[self.target]:
+                best = self.eph.elements(s, self.target)["rp"]
+        elif self.impact == self.target and k == len(self.dists) - 1:
+            best = self.eph.elements(s, self.target)["rp"]
+        self._closest = (self.times[-1], (best, when))
+        return best, when
+
+    def arrival(self, now):
+        """Time when it next enters the target's sphere of influence, or None."""
+        if self.target is None:
+            return None
+        soi = self.eph.soi[self.target]
+        k0 = self.index(now)
+        if self.dists[k0] < soi:
+            return None
+        return next((self.times[k] for k in range(k0, len(self.dists)) if self.dists[k] < soi), None)
 
     @property
     def end(self):
@@ -163,23 +239,23 @@ class Path:
 
     def relative_points(self, i):
         """Points as seen from body i, cached."""
-        if i not in self._rel:
-            pts = []
-            for t, x, y, _, _ in self.states:
-                px, py, _, _ = self.eph.state(i, t)
-                pts.append((x - px, y - py))
-            self._rel[i] = pts
-        return self._rel[i]
+        pts = self._rel.setdefault(i, [])
+        for t, x, y, _, _ in self.states[len(pts):]:
+            px, py, _, _ = self.eph.state(i, t)
+            pts.append((x - px, y - py))
+        return pts
 
 
-def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY):
-    """Generator returning a Path. With no t_end, shows whole orbits, or `horizon` if it escapes."""
-    path = Path(eph)
-    path.add(state)
+def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY, path=None):
+    """Generator returning a Path. With no t_end, shows whole orbits, or `horizon` if it escapes.
+
+    Give `path` to continue an existing one from its end.
+    """
+    if path is None:
+        path = Path(eph, target)
+        path.add(state)
     t, x, y, vx, vy = state
     ax, ay, tmin, hit = eph.pull(t, x, y)
-    best = math.inf
-    closest_state = None
     n = 0
 
     while True:
@@ -190,6 +266,7 @@ def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY):
             if el["period"] and el["ra"] < eph.soi[p]:
                 span = min(horizon, el["period"] * (2.1 if el["period"] < DAY else 1.02))
             t_end = t + span
+            path.span = span
         if t_end is not None and t >= t_end - 1e-6:
             break
 
@@ -219,14 +296,7 @@ def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY):
             vx += k * burn.ux
             vy += k * burn.uy
         t += dt
-        s = (t, x, y, vx, vy)
-        path.add(s)
-
-        if target is not None:
-            px, py, _, _ = eph.state(target, t)
-            d = math.hypot(x - px, y - py)
-            if d < best:
-                best, closest_state = d, s
+        path.add((t, x, y, vx, vy))
         if hit is not None:
             path.impact = hit
             break
@@ -234,18 +304,6 @@ def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY):
         if n % YIELD_EVERY == 0:
             yield
 
-    if closest_state is not None:
-        ct = closest_state[0]
-        rel, vel = eph.relative(closest_state, target)
-        if best < eph.soi[target]:
-            best = eph.elements(closest_state, target)["rp"]
-        elif vel.length_squared() > 0:
-            # Fly straight for a moment to find the closest point between two steps.
-            u = -rel.dot(vel) / vel.length_squared()
-            u = max(-MAX_STEP, min(MAX_STEP, u))
-            if path.times[0] <= ct + u <= path.times[-1]:
-                best, ct = (rel + vel * u).length(), ct + u
-        path.closest = (best, ct)
     return path
 
 
@@ -294,6 +352,8 @@ def node_burn(probe, path, node):
 def predict_node(probe, path, node, **kw):
     """Generator returning the Path flown if this burn is made."""
     burn = node_burn(probe, path, node)
+    if burn.fuel >= probe.fuel:
+        return None  # more than the tank holds
     return (yield from propagate(path.eph, path.state_at(burn.t_start), burn, **kw))
 
 
@@ -338,6 +398,11 @@ def minimise(f, x0, steps, good, max_eval=90):
                 n += 2
     simplex.sort(key=lambda v: v[0])
     return simplex[0]
+
+
+def _miss(trial, aim, dv):
+    # Burns we can't afford score terribly, and worse the bigger they are, so the search turns back.
+    return 1e15 * (1.0 + dv) if trial is None else abs(trial.closest()[0] - aim)
 
 
 def _angle_diff(a, b):
@@ -390,7 +455,8 @@ def suggest_transfer(probe, path, target, aim, tolerance):
             want += math.pi
 
     dv = speed - el["v"]
-    earliest = now + 0.6 * probe.make_burn(0, dv, 0).duration + 60
+    # Leave room for the first half of the burn, and for the search to move it earlier.
+    earliest = now + 0.6 * probe.make_burn(0, dv, 0).duration + 0.06 * (el["period"] or 0)
     best = None
     for s in path.states:
         if s[0] < earliest or s[0] > earliest + (el["period"] or 0):
@@ -404,8 +470,10 @@ def suggest_transfer(probe, path, target, aim, tolerance):
 
     def miss(p):
         node = Node(p[0], p[1])
+        if node_burn(probe, path, node).t_start < now + 5:
+            return 1e15 * (1.0 + abs(now - p[0]))  # can't burn in the past
         trial = yield from predict_node(probe, path, node, target=target, t_end=p[0] + 1.3 * travel)
-        return abs(trial.closest[0] - aim)
+        return _miss(trial, aim, p[1])
 
     f, p = yield from minimise(miss, (best[1], dv), (0.02 * el["period"], 0.01 * dv), tolerance)
     return Node(p[0], p[1]), f
@@ -417,7 +485,7 @@ def suggest_correction(probe, path, target, aim, tolerance, lead, horizon):
 
     def miss(p):
         trial = yield from predict_node(probe, path, Node(t, *p), target=target, t_end=t + horizon)
-        return abs(trial.closest[0] - aim)
+        return _miss(trial, aim, math.hypot(*p))
 
     f, p = yield from minimise(miss, (0.0, 0.0), (5.0, 5.0), tolerance)
     return Node(t, *p), f

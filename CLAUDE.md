@@ -52,14 +52,16 @@ real physics and real science, usable for school and science projects.
 | `orbits.py` | Primaries via nested spheres of influence (Moon → Earth → Sun), osculating Kepler elements with mu = G(M+m), Bound/Escape/Impact, conic points |
 | `bodies.py` | `Body` in SI (m, kg, m/s). `min_px` keeps tiny bodies visible. `engine` = m/s² along direction of travel. Huge discs drawn as visible arc |
 | `sim.py` | Collisions (merge, conserve mass + momentum, heavier body edited in place), despawn |
-| `spacecraft.py` | `Probe` (fuel, thrust, Isp) and `Burn`: finite burns with exact rocket-equation delta-v; `physics.py` splits steps at burn start/end |
+| `spacecraft.py` | `Probe` (fuel, thrust, Isp) and `Burn`: finite burns with exact rocket-equation delta-v |
+| `flight.py` | `Flight` replaces `Simulation` in missions. One trajectory only: the probe moves along the same `Path` the player sees, so plan and flight can't differ. Keep it that way |
+| `planet_art.py`, `assets/planets/` | Planet pictures seen from above the north pole, real spin and day/night. Rebuilt with `tools/make_textures.py` (needs numpy + Pillow; the game doesn't). Sources in `assets/README.md` |
 | `predict.py` | `Ephemeris` (planets' future, 1 h steps), `propagate` (probe path incl. burn), burn suggestions (Nelder-Mead). Long work is generators, spread over frames. Read a path's positions through `path.eph`, not the scene's newer one |
 | `units.py` | Real constants (G, AU, M_SUN…), technical and plain-language formatters |
-| `camera.py` | Zoom in px per metre, scale bar, clipped polylines (pygame can't draw huge coords) |
-| `ui.py` | Shared look: Segoe UI fonts, colours, panels, `Button`, drawn icons |
+| `camera.py` | Coordinate helpers, zoom in px per metre, scale bar, clipped polylines (pygame can't draw huge coords) |
+| `ui.py` | Shared look, flight-console style: Bahnschrift font (never fake bold), amber/green on dark metal, square panels, `gauge`, `Button`, drawn icons |
 | `hud.py` | Title card, `TimeBar` (date + slower/pause/faster), help overlay (H) |
 | `inspector.py` | Right panel: plain summary, Details (science values), sandbox speed kicks + engine |
-| `scenes/space_scene.py` | Shared base for sandbox and demo: sim, camera, input, speeds, drawing |
+| `scenes/space_scene.py` | Shared base for all scenes: sim, input, speeds, drawing, camera. The view is tied to a body (`anchor`) and moves with it; use `glide_to()`, never set `camera_offset` directly |
 | `scenes/sandbox.py` | Real Sun, body presets (small rocky / Earth-sized / gas giant), drag-to-launch with hint |
 | `scenes/demo.py` | Real Solar System at J2000 from JPL Keplerian elements, Moon split from Earth-Moon barycentre |
 | `scenes/missions.py` | Missions (data in `MISSIONS`), burn planner UI, paths drawn relative to the body that fills the view, time slows near burns and arrivals |
@@ -73,7 +75,7 @@ real physics and real science, usable for school and science projects.
 | v0.3.0 | 2025-12-25 | Menus, pause overlay, inspector, thrusters, Galaxy Demo |
 | v0.4.0 | 2026-01-02 | Energy and orbital parameters in the inspector (game units) |
 | v0.5.0 | 2026-12-17 | Real physics: SI units, leapfrog, honest time warp, real Solar System, SOI primaries, Kepler conic previews. New friendly UI, default speed 1 s = 1 day. Fixed: inspector +/- shared a hitbox, camera lost fast bodies, pause menu overflow |
-| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, reach Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Menu uses `ui.py` fonts, Pluto is a dwarf planet |
+| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, reach Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Real planet pictures, flight-console UI, smooth body-anchored camera, resizable window. Menu uses `ui.py` fonts, Pluto is a dwarf planet |
 
 Known limits after v0.6: 2D only (inclinations dropped), no relativity, Moon
 starts circular at an arbitrary phase, very eccentric orbits drift ~2e-4 over
@@ -100,7 +102,8 @@ One planned burn at a time.
 ### Game: releasing vX.Y.Z
 1. Build with the **system** Python (the venv has no PyInstaller):
    `"C:\Users\faide\AppData\Local\Programs\Python\Python311\python.exe" -m PyInstaller --noconfirm "Space Cadet.spec"`.
-   Rename the previous exe first so it isn't overwritten.
+   Rename the previous exe first so it isn't overwritten. The spec is git-ignored and must have
+   `datas=[('assets/planets', 'assets/planets')]`, or planets become plain discs.
 2. Smoke-test: start `dist\Space Cadet.exe`, check a window titled "Space Cadet"
    appears (the onefile exe runs as a child process), then close it.
 3. Tag and push: `git tag -a vX.Y.Z <commit> -m "vX.Y.Z: topic"`, `git push origin vX.Y.Z`.

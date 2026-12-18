@@ -4,6 +4,7 @@ from collections import deque
 import pygame
 
 from camera import draw_polyline
+from planet_art import draw_glow, draw_planet
 
 TRAIL_POINTS = 400
 ARROW_REF_PX = 70   # arrow length that means "1x reference"
@@ -18,7 +19,7 @@ class Body:
     """
 
     kind = None  # what to call it, when it isn't simply a star, planet or moon
-    burn = None  # rocket burn (spacecraft only, see spacecraft.py)
+    art = None   # name of its picture (planet_art.py); plain disc without one
 
     def __init__(self, pos, vel, mass, radius, color, is_star=False, name=None, min_px=3):
         self.pos = pygame.Vector2(pos)
@@ -69,7 +70,7 @@ class Body:
         pts = [((x - ox) * zoom, (y - oy) * zoom) for x, y in self.trail] + pts
         draw_polyline(screen, self.color, pts, 1)
 
-    def draw(self, screen, camera_offset, zoom, draw_trail=True):
+    def draw(self, screen, camera_offset, zoom, draw_trail=True, t=0.0, sun=None, primary=None):
         ox, oy = camera_offset.x, camera_offset.y
         if draw_trail:
             self._draw_trail(screen, camera_offset, zoom)
@@ -80,6 +81,16 @@ class Body:
         w, h = screen.get_size()
         if sx + r < 0 or sy + r < 0 or sx - r > w or sy - r > h:
             return
+        if self.is_star:
+            draw_glow(screen, sx, sy, r)
+        elif self.art is not None and r >= 9:  # smaller, a half-lit disc is hard to see
+            to_sun = sun.pos - self.pos if sun is not None else pygame.Vector2(1, 0)
+            facing = None
+            if self.art == "moon" and primary is not None:
+                d = primary.pos - self.pos  # the same side always faces Earth
+                facing = math.degrees(math.atan2(-d.y, d.x))
+            if draw_planet(screen, self, sx, sy, r, t, math.degrees(math.atan2(-to_sun.y, to_sun.x)), facing):
+                return
         if r > 3000:
             _draw_huge_disc(screen, self.color, sx, sy, r)
             return

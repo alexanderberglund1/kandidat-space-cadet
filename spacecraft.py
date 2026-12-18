@@ -86,18 +86,34 @@ class Probe(Body):
             self.burn = None
             self.burning = False
 
-    def draw(self, screen, camera_offset, zoom, draw_trail=True):
-        color, self.color = self.color, (120, 130, 160)
+    def draw(self, screen, camera_offset, zoom, draw_trail=True, primary=None, **_):
         if draw_trail:
+            color, self.color = self.color, (105, 116, 128)
             self._draw_trail(screen, camera_offset, zoom)
-        self.color = color
+            self.color = color
 
         p = (self.pos - camera_offset) * zoom
         w, h = screen.get_size()
-        if not (-20 < p.x < w + 20 and -20 < p.y < h + 20):
+        if not (-40 < p.x < w + 40 and -40 < p.y < h + 40):
+            return
+        if primary is not None and (self.pos - primary.pos).length() * zoom < 25:
+            # Zoomed far out: a dot, so it doesn't hide the planet it circles.
+            pygame.draw.circle(screen, (214, 170, 80), p, 3)
             return
         d = self.heading
         n = pygame.Vector2(-d.y, d.x)
+
+        def at(forward, side):
+            return p + d * forward + n * side
+
         if self.burning:
-            pygame.draw.polygon(screen, (255, 170, 80), [p - d * 6 + n * 3, p - d * 20, p - d * 6 - n * 3])
-        pygame.draw.polygon(screen, self.color, [p + d * 10, p - d * 6 + n * 6, p - d * 3, p - d * 6 - n * 6])
+            flick = 5 * math.sin(pygame.time.get_ticks() * 0.05)
+            pygame.draw.polygon(screen, (255, 140, 50), [at(-9, 4), at(-27 - flick, 0), at(-9, -4)])
+            pygame.draw.polygon(screen, (255, 235, 190), [at(-9, 2), at(-17 - flick / 2, 0), at(-9, -2)])
+        for side in (-1, 1):  # solar panels
+            pygame.draw.polygon(screen, (45, 85, 165), [at(3, 5 * side), at(3, 17 * side), at(-3, 17 * side), at(-3, 5 * side)])
+            pygame.draw.line(screen, (130, 165, 225), at(0, 5 * side), at(0, 17 * side))
+            pygame.draw.line(screen, (130, 165, 225), at(3, 11 * side), at(-3, 11 * side))
+        pygame.draw.polygon(screen, (150, 155, 165), [at(-6, 2), at(-10, 4), at(-10, -4), at(-6, -2)])   # engine bell
+        pygame.draw.polygon(screen, (214, 170, 80), [at(6, 5), at(-6, 5), at(-6, -5), at(6, -5)])       # gold foil
+        pygame.draw.polygon(screen, (235, 235, 240), [at(6, 4), at(11, 0), at(6, -4)])

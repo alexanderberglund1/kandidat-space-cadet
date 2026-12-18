@@ -5,11 +5,10 @@ import math
 import pygame
 
 import ui
-from camera import clamp_zoom, draw_polyline, world_to_screen
+from camera import draw_polyline, world_to_screen
 from orbits import circular_speed
-from predict import (
-    Ephemeris, Node, node_axes, node_burn, predict_node, propagate, suggest_correction, suggest_transfer,
-)
+from flight import Flight
+from predict import Ephemeris, Node, node_axes, node_burn, predict_node, run, suggest_correction, suggest_transfer
 from scenes.demo import DemoScene, create_solar_system
 from scenes.space_scene import BASE_HELP, SPEEDS, SpaceScene
 from spacecraft import Probe
@@ -31,14 +30,14 @@ MISSIONS = [
         "key": "moon", "name": "Orbit the Moon", "tag": "Like Apollo 8, 1968",
         "brief": ["Fly 384 000 km to the Moon,", "then brake so its gravity", "can catch you."],
         "steps": ["Set a course for the Moon", "Arrive at the Moon", "Brake into orbit around it"],
-        "target": "Moon", "start_day": 0, "trip": 4.6e8, "horizon": 12 * DAY,
+        "target": "Moon", "start_day": 0, "trip": 6.5e8, "horizon": 12 * DAY,
     },
     {
         "key": "mars", "name": "Reach Mars", "tag": "Launch window of April 2001",
         "brief": ["Leave Earth behind and cross", "to another planet. It takes", "more than half a year."],
         "steps": ["Set a course for Mars", "Leave Earth's gravity behind", "Pass within 500 000 km of Mars"],
         # 7 April 2001, the day NASA launched Mars Odyssey.
-        "target": "Mars", "start_day": 461.5, "trip": 1.9 * AU, "horizon": 330 * DAY,
+        "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
     },
 ]
 
@@ -70,8 +69,8 @@ class MissionScene(SpaceScene):
     title = "Missions"
     subtitle = "Choose where to go"
     mode = "mission"
-    max_dt = 8 * HOUR
     default_speed = MINUTE
+    despawn_distance = None
 
     def __init__(self, fonts, size):
         super().__init__(fonts, size, seed=77)
@@ -80,7 +79,6 @@ class MissionScene(SpaceScene):
         self.index = 0
         self.probe = None
         self.target = None
-        self.eph = None
         self._slowed = None
         self._resume_after = False
 
@@ -99,16 +97,12 @@ class MissionScene(SpaceScene):
         self._reset_flight()
 
     def _reset_flight(self):
-        self.path = None          # where we are heading
         self.plan = None          # where the planned burn would take us
         self.plan_burn = None
         self.node = None
         self.drag = False
-        self._path_job = self._plan_job = self._search_job = None
-        self._path_dirty = True
+        self._plan_job = self._search_job = None
         self._plan_dirty = False
-        self._path_age = 0.0
-        self._had_burn = False
         self._near_target = False
         self.done_steps = 0
         self.result = None        # None, "WON" or "LOST"
@@ -134,11 +128,11 @@ class MissionScene(SpaceScene):
         r = R_EARTH + PARKING_ALTITUDE
         v = circular_speed(G * self.earth.mass, r)
         self.probe = Probe(self.earth.pos + pygame.Vector2(r, 0), self.earth.vel + pygame.Vector2(0, -v))
-        self.eph = Ephemeris(bodies, t0)
         self._reset_flight()
 
         self.load(bodies + [self.probe], view_radius=1.4 * r)
-        self.sim.t = t0
+        target = bodies.index(self.target) if self.target is not None else None
+        self.sim = Flight(bodies, self.probe, t0, target, m["horizon"])
         self.title, self.subtitle = m["name"], m["tag"]
         self.speed_index = [s for s, _ in SPEEDS].index(self.default_speed)
         self.paused = False
@@ -147,7 +141,7 @@ class MissionScene(SpaceScene):
         if self.target is not None:
             self.view_buttons["TARGET"] = ui.Button(self.target.name, size=13)
             self.view_buttons["TRIP"] = ui.Button("Whole trip", size=13)
-        self.set_view("ORBIT")
+        self.set_view("ORBIT", jump=True)
 
     # -- small helpers ------------------------------------------------------
     def date_text(self):
@@ -159,9 +153,14 @@ class MissionScene(SpaceScene):
     def say(self, text, seconds=6.0):
         self.message = [text, seconds]
 
-    def _state(self):
-        p = self.probe
-        return (self.sim.t, p.pos.x, p.pos.y, p.vel.x, p.vel.y)
+    @property
+    def eph(self):
+        return self.sim.eph
+
+    @property
+    def path(self):
+        """Where we are heading."""
+        return self.sim.path
 
     @property
     def flying(self):
@@ -169,7 +168,7 @@ class MissionScene(SpaceScene):
 
     @property
     def planets(self):
-        return self.eph.bodies
+        return self.sim.planets
 
     @property
     def target_index(self):
@@ -178,11 +177,11 @@ class MissionScene(SpaceScene):
     def _primary(self):
         return self.primaries.get(self.probe)
 
-    def set_view(self, which):
+    def set_view(self, which, jump=False):
         if which == "ORBIT":
             follow = self._primary() or self.earth
             i = self.planets.index(follow)
-            el = self.eph.elements(self._state(), i)
+            el = self.eph.elements(self.sim.state(), i)
             far = el["ra"] if el["ra"] and el["ra"] < self.eph.soi[i] else 2 * el["r"]
             radius = 1.7 * max(far, 1.3 * follow.radius)  # leaves room for the burn planner
         elif which == "TRIP":
@@ -191,21 +190,12 @@ class MissionScene(SpaceScene):
         else:
             follow = self.target
             radius = 1.2e7 if follow.name == "Moon" else 4e8
-        self.zoom = clamp_zoom(0.45 * min(self.w, self.h) / radius, *self.zoom_bounds)
-        self.follow_target = follow
-        self._follow_ref = None
-        self._center_on_point(follow.pos)
+        self.glide_to(follow, 0.45 * min(self.w, self.h) / radius, seconds=1e-6 if jump else None)
 
     def _frame(self):
-        """Body the paths are drawn around: the smallest sphere of influence that fills the view."""
-        half = 0.5 * min(self.w, self.h) / self.zoom
-        centre = self.camera_offset + pygame.Vector2(self.w, self.h) / (2 * self.zoom)
-        best = self.eph.soi.index(math.inf)
-        for i, b in enumerate(self.planets):
-            soi = self.eph.soi[i]
-            if half < soi < self.eph.soi[best] and (b.pos - centre).length() < soi:
-                best = i
-        return best
+        """Index of the body the paths are drawn around."""
+        b = self._frame_body()
+        return self.planets.index(b) if b in self.planets else self.eph.soi.index(math.inf)
 
     def _to_screen(self, path, state, frame):
         """Screen position of a state on a path, drawn relative to the frame body.
@@ -230,12 +220,11 @@ class MissionScene(SpaceScene):
             left = burn.t_start - self.sim.t
             cap = max(10.0, 1.5 * left) if left > 0 else max(1.0, burn.duration / 5.0)
             reason = "Slowing down for the burn"
-        elif self.target is not None and self._primary() is not self.target:
-            d = (self.target.pos - self.probe.pos).length()
-            if d < 3 * self.eph.soi[self.target_index]:
-                v = (self.target.vel - self.probe.vel).length()
-                cap = max(600.0, 0.5 * d / max(v, 1.0))
-                reason = f"Slowing down near {the(self.target)}"
+        else:
+            arrival = self.path.arrival(self.sim.t)
+            if arrival is not None:
+                cap = max(600.0, 1.2 * (arrival - self.sim.t))
+                reason = f"Slowing down: arriving at {the(self.target)}"
         if cap < w:
             self._slowed = reason
             return cap
@@ -246,7 +235,7 @@ class MissionScene(SpaceScene):
 
     # -- planning --------------------------------------------------------------
     def _can_plan(self):
-        return (self.flying and self.path is not None and self.probe.burn is None
+        return (self.flying and self.probe.burn is None
                 and self._search_job is None and self.result != "LOST")
 
     def _set_node(self, node):
@@ -259,7 +248,7 @@ class MissionScene(SpaceScene):
             self.paused = True
 
     def _node_changed(self):
-        self.node.t = min(max(self.node.t, self.sim.t), self.path.times[-1])
+        self.node.t = min(max(self.node.t, self.sim.t), self.path.times[-1] - 1.0)
         self._plan_dirty = True
         self.plan_burn = node_burn(self.probe, self.path, self.node)
 
@@ -278,18 +267,19 @@ class MissionScene(SpaceScene):
     def commit(self):
         if self.node is None or self._burn_problem():
             return
-        self.probe.burn = self.plan_burn
+        burn = node_burn(self.probe, self.path, self.node)
+        plan = self.plan
+        if plan is None or self._plan_dirty or self._plan_job is not None:
+            plan = run(predict_node(self.probe, self.path, self.node,
+                                    target=self.target_index, horizon=self.mission["horizon"]))
+        self.sim.order_burn(burn, plan)
         self._set_node(None)
-        self._path_job = None
-        self._path_dirty = True
+        self.message = None
         self.paused = False
 
     def remove_burn(self):
-        if self.probe is not None and self.probe.burn is not None:
-            self.probe.burn = None
-            self.probe.burning = False
-            self._path_job = None
-            self._path_dirty = True
+        if self.flying and self.probe.burn is not None:
+            self.sim.cancel_burn()
         self._set_node(None)
 
     def suggest(self):
@@ -298,15 +288,14 @@ class MissionScene(SpaceScene):
         self._set_node(None)
         self._resume_after = self.paused
         self.paused = True
-        self._path_job = None
-        self._path_dirty = True       # search from exactly where we are now
         self._search_job = self._suggestion()
 
     def _suggestion(self):
-        """Generator: returns (Node or None, explanation)."""
-        while self._path_dirty or self._path_job is not None:
-            yield
-        path, probe, now, eph = self.path, self.probe, self.sim.t, self.eph
+        """Generator: returns (Node or None, explanation, view to show it in)."""
+        while not self.sim.look_ahead():
+            yield  # a search on half an orbit would miss the best place to burn
+        probe, now, eph = self.probe, self.sim.t, self.eph
+        path = self.path.from_time(now)
         here = self._primary()
         hi = self.planets.index(here)
         el = eph.elements(path.states[0], hi)
@@ -314,29 +303,44 @@ class MissionScene(SpaceScene):
         if self.target is None:
             goal = R_EARTH + 2.1e6
             if el["period"] is None or here is not self.earth:
-                return None, "You have left Earth. Start over to try again."
+                return None, "You have left Earth. Press Start over to try again.", None
             if el["rp"] >= R_EARTH + 2e6:
-                return None, "Your whole orbit is already high enough."
+                return None, "Your whole orbit is already high enough.", None
             if el["ra"] < goal - 5e4:
                 t = now + 10 * MINUTE
                 e2 = eph.elements(path.state_at(t), hi)
                 dv = math.sqrt(eph.gms[hi] * (2 / e2["r"] - 2 / (e2["r"] + goal))) - e2["v"]
-                return Node(t, dv), "Speeding up here lifts the opposite side of your orbit."
-            return self._burn_at_top(path, hi, now), "Speeding up at the highest point lifts the lowest point."
+                return Node(t, dv), "Speeding up here lifts the opposite side of your orbit.", "ORBIT"
+            return self._burn_at_top(path, hi, now), "Speeding up at the highest point lifts the lowest point.", "ORBIT"
 
         ti = self.target_index
         target = self.target
         moon = target.name == "Moon"
 
-        arriving = (path.closest is not None and path.closest[1] > now
-                    and target.radius * 1.02 < path.closest[0] < 0.5 * eph.soi[ti])
-        if here is target or arriving:
+        pass_d, pass_t = path.closest()
+        safe = pass_d > target.radius * 1.02
+        if (here is target and safe) or (pass_t > now and safe and pass_d < 0.5 * eph.soi[ti]):
             if not moon:
-                return None, "You are on course for Mars. Speed up time and enjoy the ride."
-            t = max(path.closest[1], now + 5 * MINUTE)
-            e2 = eph.elements(path.state_at(t), ti)
-            return (Node(t, circular_speed(eph.gms[ti], e2["r"]) - e2["v"]),
-                    "Braking at the closest point lets the Moon's gravity catch you.")
+                return None, "You are on course for Mars. Speed up time and enjoy the ride.", "TRIP"
+            el = eph.elements(path.states[0], ti) if here is target else None
+            if el is not None and el["ra"] is not None and el["ra"] < 0.6 * eph.soi[ti]:
+                return None, "You are already in orbit around the Moon.", "TARGET"
+            if here is target and eph.relative(path.states[0], ti)[0].length() > 0.5 * eph.soi[ti] and pass_t <= now + MINUTE:
+                return None, "You have flown past the Moon. Press Start over to try again.", None
+            t, node = max(pass_t, now + MINUTE), None
+            for _ in range(3):  # leave time for the first half of the burn
+                node = self._round_orbit(path, t, ti)
+                if node is None:
+                    break
+                burn = node_burn(probe, path, node)
+                if burn.t_start > now + 10:
+                    break
+                t = now + 30 + 1.2 * (node.t - burn.t_start)
+            if node is None or burn.fuel >= probe.fuel:
+                return None, "Not enough fuel left to stop at the Moon. Press Start over to try again.", None
+            if here is target and pass_t <= now + 1:
+                return node, "You are past the closest point. Brake as soon as you can, before the Moon lets go.", "TARGET"
+            return node, "Brake here, at the closest point, and the Moon's gravity catches you.", "TARGET"
 
         aim, tol = (target.radius + 2e6, 1e6) if moon else (4e7, 2e7)
         if here is self.earth and el["period"] and el["period"] < DAY:
@@ -347,8 +351,20 @@ class MissionScene(SpaceScene):
             found = yield from suggest_correction(probe, path, ti, aim, tol, lead, self.mission["horizon"])
             why = f"A small push now corrects your course for {the(target)}."
         if found is None or found[1] > 0.5 * eph.soi[ti]:
-            return None, f"Couldn't find a burn that reaches {the(target)} from here."
-        return found[0], why
+            return None, f"{target.name} is out of reach with the fuel left. Press Start over to try again.", None
+        return found[0], why, "TARGET" if here is target else "TRIP"
+
+    def _round_orbit(self, path, t, i):
+        """Burn at time t that turns the path into a circle around body i."""
+        s, p, fwd, out = node_axes(path, t)
+        if p != i:
+            return None
+        rel, vel = self.eph.relative(s, i)
+        around = pygame.Vector2(-rel.y, rel.x).normalize()
+        if around.dot(vel) < 0:
+            around = -around
+        dv = around * circular_speed(self.eph.gms[i], rel.length()) - vel
+        return Node(t, dv.dot(fwd), dv.dot(out))
 
     def _burn_at_top(self, path, hi, now):
         """Burn that makes the orbit round at its next highest point."""
@@ -362,18 +378,10 @@ class MissionScene(SpaceScene):
         el = self.eph.elements(top[1], hi)
         return Node(top[1][0], circular_speed(self.eph.gms[hi], el["r"]) - el["v"])
 
-    def _work(self, real_dt):
+    def _work(self):
         """Run background calculations for a few milliseconds."""
-        self._path_age += real_dt
-        if self._path_job is None and self.node is None:
-            if self._path_dirty or (not self.paused and self._path_age > 0.5):
-                if not self.eph.matches(self.sim.t, self._primary()):
-                    self.eph = Ephemeris([b for b in self.bodies if b is not self.probe], self.sim.t)
-                self._path_job = propagate(self.eph, self._state(), self.probe.burn,
-                                           target=self.target_index, horizon=self.mission["horizon"])
-                self._path_dirty = False
-                self._path_age = 0.0
-        if self._plan_job is None and self._plan_dirty and self.path is not None:
+        self.sim.look_ahead()
+        if self._plan_job is None and self._plan_dirty:
             self._plan_dirty = False
             self.plan_burn = node_burn(self.probe, self.path, self.node)
             if self.plan_burn.fuel < self.probe.fuel and self.node.dv >= 0.05:
@@ -384,24 +392,24 @@ class MissionScene(SpaceScene):
 
         end = pygame.time.get_ticks() + (10 if self.paused else 3)
         while pygame.time.get_ticks() < end:
-            name = next((n for n in ("_path_job", "_plan_job", "_search_job") if getattr(self, n) is not None), None)
+            name = next((n for n in ("_plan_job", "_search_job") if getattr(self, n) is not None), None)
             if name is None:
                 return
             try:
                 next(getattr(self, name))
             except StopIteration as stop:
                 setattr(self, name, None)
-                if name == "_path_job":
-                    self.path = stop.value
-                elif name == "_plan_job":
+                if name == "_plan_job":
                     self.plan = stop.value
                 else:
-                    node, why = stop.value
+                    node, why, view = stop.value
                     self.say(why, 14.0)
                     self.paused = self._resume_after
                     if node is not None:
                         self._set_node(node)
                         self._node_changed()
+                    if view is not None:
+                        self.set_view(view)
                     return
 
     # -- progress ---------------------------------------------------------------
@@ -410,7 +418,7 @@ class MissionScene(SpaceScene):
         if primary is None:
             return False
         i = self.planets.index(primary)
-        el = self.eph.elements(self._state(), i)
+        el = self.eph.elements(self.sim.state(), i)
         bound = el["ra"] is not None and el["ra"] < 0.8 * self.eph.soi[i]
         key = self.mission["key"]
         if key == "raise":
@@ -418,8 +426,8 @@ class MissionScene(SpaceScene):
 
         if k == 0:
             limit = 0.5 * self.eph.soi[self.target_index] if key == "moon" else 5e8
-            near = self.path.closest if self.path is not None else None
-            return primary is self.target or (near is not None and near[0] < limit)
+            near = self.path.closest(self.sim.t)
+            return primary is self.target or near[0] < limit
         if key == "moon":
             # The Moon's grip is weak far out, so ask for an orbit that will last.
             return primary is self.target and (k == 1 or (
@@ -448,15 +456,13 @@ class MissionScene(SpaceScene):
             if self.message[1] <= 0:
                 self.message = None
 
-        before = self._primary()
         super().update(dt)
 
         if not self.flying:
             if self.result != "LOST":
-                where = the(before) if before is not None else "something"
-                self.result, self.result_text = "LOST", f"The probe hit {where}."
+                self.result, self.result_text = "LOST", f"The probe hit {the(self.sim.crashed_into)}."
                 self._set_node(None)
-                self.path = self._path_job = self._search_job = None
+                self._search_job = None
             return
 
         # Trails are kept relative to what each body orbits, so they close into loops.
@@ -470,21 +476,22 @@ class MissionScene(SpaceScene):
             v = self.probe.vel - self._primary().vel
             if v.length_squared():
                 self.probe.heading = v.normalize()
-        if self._had_burn and burn is None:
-            self._path_dirty = True
-        self._had_burn = burn is not None
 
         if self.target is not None and self._primary() is self.target and not self._near_target:
             self._near_target = True
             self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600))
-            self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
             self.set_view("TARGET")
+            if self.target.name == "Moon" and burn is None and self.node is None:
+                # Easy to sail straight past: stop the clock and show the burn that's needed.
+                self.suggest()
+            else:
+                self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
 
         if self.node is not None and not self.paused and self.plan_burn and self.plan_burn.t_start < self.sim.t:
             self._set_node(None)
             self.say("The planned burn was missed, so it was removed.")
 
-        self._work(dt)
+        self._work()
         self._check_progress()
 
     # -- input ---------------------------------------------------------------------
@@ -596,7 +603,7 @@ class MissionScene(SpaceScene):
         return True
 
     def _click_path(self, pos):
-        if self.node is not None:
+        if self.node is not None and self._arrow_makes_sense():
             base = self._node_screen()
             if min((pos - base).length(), (pos - base - self._arrow()).length()) < 14:
                 self.drag = True
@@ -609,7 +616,7 @@ class MissionScene(SpaceScene):
             return False
         self._set_node(Node(t))
         self._node_changed()
-        self.drag = True
+        self.drag = self._arrow_makes_sense()
         return True
 
     # -- drawing -----------------------------------------------------------------------
@@ -619,13 +626,29 @@ class MissionScene(SpaceScene):
         length = dv.length()
         return dv * (math.sqrt(length / DRAG_DV) / length) if length > 0 else pygame.Vector2(0, 0)
 
+    def _arrow_makes_sense(self):
+        """Zoomed far out, the direction around a tiny orbit says nothing about where the trip goes."""
+        s, p, _, _ = node_axes(self.path, self.node.t)
+        return self.eph.soi[p] == math.inf or self.eph.relative(s, p)[0].length() * self.zoom > 40
+
     def _trail_visible(self, body):
         return self.show_trails and body.trail_ref is self.planets[self._frame()]
 
     def _draw_path(self, screen, path, frame, color, name_target):
         origin = self.planets[frame].pos - self.camera_offset
         z = self.zoom
-        pts = [((x + origin.x) * z, (y + origin.y) * z) for x, y in path.relative_points(frame)]
+        first = path.index(self.sim.t) + 1
+        pts = [((x + origin.x) * z, (y + origin.y) * z) for x, y in path.relative_points(frame)[first:]]
+        if path is self.path:
+            pts.insert(0, tuple((self.probe.pos - self.camera_offset) * z))
+            first -= 1
+        near = path.closest(self.sim.t)
+        hits_target = near is not None and near[0] < self.eph.soi[self.target_index]
+        if hits_target and frame != self.target_index:
+            # What happens after the meeting depends on the next burn, so keep it faint.
+            k = max(1, path.index(near[1]) + 2 - first)
+            draw_polyline(screen, tuple(int(c * 0.3) for c in color), pts[k - 1:], 1)
+            pts = pts[:k]
         draw_polyline(screen, color, pts, 2)
 
         if path.impact is not None:
@@ -636,8 +659,8 @@ class MissionScene(SpaceScene):
 
         # Where the target will be when we pass it.
         i = self.target_index
-        if name_target and i != frame and path.closest and path.closest[0] < 3 * self.eph.soi[i]:
-            t = path.closest[1]
+        if name_target and i != frame and near is not None and near[0] < 3 * self.eph.soi[i]:
+            t = near[1]
             tx, ty, _, _ = path.eph.state(i, t)
             p = self._to_screen(path, (t, tx, ty), frame)
             if near_screen(p):
@@ -649,7 +672,7 @@ class MissionScene(SpaceScene):
         """Called before bodies are drawn, so paths go underneath them."""
         if self.inspector.selected is not self.probe:
             super()._draw_selected_orbit(screen)
-        if not self.flying or self.path is None:
+        if not self.flying:
             return
         frame = self._frame()
         planning = self.node is not None
@@ -670,7 +693,9 @@ class MissionScene(SpaceScene):
         p = self._node_screen()
         if not near_screen(p):
             return
-        if self.node.dv >= 0.05:
+        if not self._arrow_makes_sense():
+            ui.text(screen, "Burn here", (p.x + 16, p.y), 13, PLAN_COLOR, anchor="midleft")
+        elif self.node.dv >= 0.05:
             tip = p + self._arrow()
             pygame.draw.line(screen, PLAN_COLOR, p, tip, 2)
             pygame.draw.circle(screen, PLAN_COLOR, tip, 6)
@@ -683,18 +708,19 @@ class MissionScene(SpaceScene):
         if path.impact is not None:
             return f"Crashes into {the(self.planets[path.impact])}", ui.BAD
         p = eph.primary(*path.end[:3])
-        if self.target is not None and path.closest is not None:
-            d, t = path.closest
+        near = path.closest(self.sim.t)
+        if near is not None:
+            d, t = near
             i = self.target_index
-            if d < eph.soi[i] and p != i:
+            if d < eph.soi[i] and p != i and t > self.sim.t + 30:
                 return (f"Passes {km(max(0.0, d - self.target.radius))} above {the(self.target)} "
                         f"in {fmt_duration_words(max(0.0, t - self.sim.t))}", ui.GOOD)
         el = eph.elements(path.end, p)
         b = self.planets[p]
         if b.is_star:
             extra = ""
-            if self.target is not None and path.closest is not None:
-                extra = f", misses {the(self.target)} by {km(path.closest[0])}"
+            if near is not None and near[1] > self.sim.t + 30:
+                extra = f", misses {the(self.target)} by {km(near[0])}"
             return f"Orbits the Sun{extra}", ui.WARN
         if el["ra"] is None or el["ra"] > eph.soi[p]:
             return f"Escapes from {the(b)}", ui.WARN
@@ -715,7 +741,7 @@ class MissionScene(SpaceScene):
         ui.text(screen, "GOAL", (x, y), 12, ui.ACCENT, "semibold")
         y += 22
         for k, step in enumerate(m["steps"]):
-            cx, cy = x + 7, y + 10
+            cx, cy = x + 7, y + 8
             current = k == self.done_steps
             if k < self.done_steps:
                 pygame.draw.circle(screen, ui.GOOD, (cx, cy), 7)
@@ -732,11 +758,9 @@ class MissionScene(SpaceScene):
         ui.text(screen, "Fuel", (x, y), 14, ui.TEXT_DIM)
         ui.text(screen, f"{share:.0%}", (x + inner, y), 14, ui.TEXT, "semibold", anchor="topright")
         y += 24
-        pygame.draw.rect(screen, (45, 50, 66), (x, y, inner, 8), border_radius=4)
-        if share > 0.004:
-            col = ui.GOOD if share > 0.3 else ui.WARN if share > 0.1 else ui.BAD
-            pygame.draw.rect(screen, col, (x, y, int(inner * share), 8), border_radius=4)
-        y += 18
+        ui.gauge(screen, pygame.Rect(x, y, inner, 10), share,
+                 ui.GOOD if share > 0.3 else ui.WARN if share > 0.1 else ui.BAD)
+        y += 22
         if self.inspector.details:
             ui.text(screen, "Delta-v left", (x, y), 13, ui.TEXT_DIM)
             ui.text(screen, fmt_speed(self.probe.delta_v), (x + inner, y), 13, ui.TEXT, anchor="topright")
@@ -744,10 +768,10 @@ class MissionScene(SpaceScene):
 
         ui.text(screen, "Your path now", (x, y), 14, ui.TEXT_DIM)
         y += 21
-        if self.path is not None and self.flying:
+        if self.flying:
             txt, col = self._describe(self.path)
             ui.text(screen, txt, (x, y), 13, col)
-        y += 32
+        y += 28
 
         self.btn_suggest.label = "Calculating..." if self._search_job is not None else "Suggest a burn"
         self.btn_suggest.color = ui.TEXT if self._can_plan() else ui.TEXT_FAINT
@@ -771,20 +795,46 @@ class MissionScene(SpaceScene):
 
     def _draw_burn_panel(self, screen):
         self.panels.pop("burn", None)
+        self.panels.pop("instruments", None)
         self.steppers = []
         if not self.flying or self.result == "LOST":
             return
         if self.node is not None:
             self._draw_planner(screen)
-        elif self.probe.burn is not None:
+            return
+        self._draw_instruments(screen)
+        if self.probe.burn is not None:
             self._draw_countdown(screen, self.probe.burn)
         elif self._can_plan():
-            ui.text(screen, "Click anywhere on your blue path to plan a burn", (self.w // 2, self.h - 34), 14,
+            ui.text(screen, "Click your blue path to plan a burn, or press Suggest a burn", (self.w // 2, self.h - 92), 14,
                     ui.TEXT_DIM, anchor="midbottom")
+
+    def _draw_instruments(self, screen):
+        """Live readouts along the bottom: height, speed, and the orbit's lowest and highest point."""
+        primary = self._primary()
+        i = self.planets.index(primary)
+        el = self.eph.elements(self.sim.state(), i)
+        low = el["rp"] - primary.radius
+        high = km(el["ra"] - primary.radius) if el["ra"] is not None and el["ra"] < self.eph.soi[i] else "escaping"
+        cells = [
+            (f"HEIGHT ABOVE {the(primary).upper()}", km(el["r"] - primary.radius), ui.GOOD),
+            ("SPEED", f"{el['v'] / 1e3:.2f} km/s", ui.GOOD),
+            ("LOWEST POINT", km(low) if low > 0 else "hits surface", ui.GOOD if low > 0 else ui.BAD),
+            ("HIGHEST POINT", high, ui.GOOD if el["ra"] is not None else ui.WARN),
+        ]
+        cw, h = 190, 66
+        rect = self.panels["instruments"] = pygame.Rect((self.w - cw * len(cells)) // 2, self.h - h - 14, cw * len(cells), h)
+        ui.panel(screen, rect)
+        for k, (label, value, col) in enumerate(cells):
+            x = rect.x + k * cw
+            if k:
+                pygame.draw.line(screen, ui.PANEL_EDGE, (x, rect.y + 10), (x, rect.bottom - 10))
+            ui.text(screen, label, (x + cw // 2, rect.y + 10), 11, ui.TEXT_DIM, anchor="midtop")
+            ui.text(screen, value, (x + cw // 2, rect.y + 29), 20, col, anchor="midtop")
 
     def _draw_countdown(self, screen, burn):
         w, h = 440, 70
-        rect = self.panels["burn"] = pygame.Rect((self.w - w) // 2, self.h - h - 14, w, h)
+        rect = self.panels["burn"] = pygame.Rect((self.w - w) // 2, self.h - h - 90, w, h)
         ui.panel(screen, rect)
         if self.probe.burning:
             head = "Engine burning"
@@ -904,7 +954,7 @@ class MissionScene(SpaceScene):
             self._draw_chooser(screen)
             return
         self.draw_world(screen)
-        if self.flying and self.path is not None:
+        if self.flying:
             self._draw_marker(screen)
         self._draw_mission_panel(screen)
         self._draw_burn_panel(screen)

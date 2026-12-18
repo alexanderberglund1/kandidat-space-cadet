@@ -11,9 +11,9 @@ from scenes.space_scene import SpaceScene, BASE_HELP
 from units import G, AU, M_SUN, R_SUN, fmt_speed, fmt_duration_words
 
 PLANET_PRESETS = {
-    1: {"name": "Small rocky", "hint": "like Mars", "mass": 6.417e23, "radius": 3.3895e6, "color": (255, 180, 140), "min_px": 4},
-    2: {"name": "Earth-sized", "hint": "like Earth", "mass": 5.9722e24, "radius": 6.371e6, "color": (160, 190, 255), "min_px": 5},
-    3: {"name": "Gas giant", "hint": "like Jupiter", "mass": 1.89813e27, "radius": 6.9911e7, "color": (210, 190, 150), "min_px": 7},
+    1: {"name": "Small rocky", "hint": "like Mars", "mass": 6.417e23, "radius": 3.3895e6, "color": (255, 180, 140), "min_px": 4, "art": "mars"},
+    2: {"name": "Earth-sized", "hint": "like Earth", "mass": 5.9722e24, "radius": 6.371e6, "color": (160, 190, 255), "min_px": 5, "art": "earth"},
+    3: {"name": "Gas giant", "hint": "like Jupiter", "mass": 1.89813e27, "radius": 6.9911e7, "color": (210, 190, 150), "min_px": 7, "art": "jupiter"},
 }
 
 MIN_DRAG_PX = 15
@@ -37,11 +37,12 @@ def create_sandbox_demo():
         v = circular_speed(G * (star.mass + p["mass"]), r)
         vel = pygame.Vector2(-math.sin(ang), math.cos(ang)) * v
         result.append(Body(pos, vel, p["mass"], p["radius"], p["color"], name=f"Planet {i + 1}", min_px=p["min_px"]))
+        result[-1].art = p["art"]
     return result
 
 
 SANDBOX_HELP = [("Sandbox", [
-    ("Drag in space", "Launch a body (longer drag = faster)"),
+    ("Left-drag", "Launch a body (longer drag = faster)"),
     ("1  2  3", "Small rocky / Earth-sized / Gas giant"),
     ("D", "Load three example planets"),
     ("R", "Start over with just the Sun"),
@@ -133,6 +134,7 @@ class SandboxScene(SpaceScene):
                 self._spawned += 1
                 self.sim.add_body(Body(self.drag_start_world, vel, p["mass"], p["radius"], p["color"],
                                        name=f"Body {self._spawned}", min_px=p["min_px"]))
+                self.bodies[-1].art = p["art"]
             self.dragging = False
             self.drag_start_world = None
             self.drag_current_world = None

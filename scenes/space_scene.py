@@ -14,13 +14,12 @@ from camera import (
     screen_to_world,
     clamp_zoom,
     desired_camera_offset_for_target,
-    smooth_follow,
     scale_bar,
 )
 from hud import HUD, TimeBar
 from inspector import InspectorPanel, prograde
 from orbit_assist import KIND_COLORS, draw_orbit
-from orbits import find_primaries, body_elements, classify, conic_points, circular_speed
+from orbits import find_primaries, soi_radii, body_elements, classify, conic_points, circular_speed
 from physics import Simulation
 from scenes.pause_menu import PauseMenu
 from sim import merge_pair, remove_far_bodies
@@ -51,7 +50,7 @@ BASE_HELP = [
         ("Click", "Select a body and follow it"),
         ("Double-click", "Centre on it"),
         ("Scroll", "Zoom"),
-        ("Right-drag", "Move the view"),
+        ("Drag", "Move the view (right-drag always works)"),
         ("F", "Follow the next body"),
         ("C", "Centre on the followed body"),
     ]),
@@ -63,6 +62,7 @@ BASE_HELP = [
         ("T", "Trails on / off"),
         ("L", "Names on / off"),
         ("I", "Science details on / off"),
+        ("F11", "Full screen on / off"),
         ("H", "This help"),
         ("Esc", "Menu"),
     ]),
@@ -98,19 +98,25 @@ class SpaceScene:
         self.sky_pan = pygame.Vector2(0, 0)
         self._prev_center = None
 
+        # The view is tied to a body (anchor) and moves with it, so nothing drifts away.
+        self.anchor = None
+        self._anchor_pos = None
+        self._zoom_goal = self.zoom
+        self._zoom_pivot = None     # screen point that stays put while zooming
+        self._glide = None          # [progress 0..1, seconds, start offset, start zoom, end zoom]
+
         self.orbit_overlay = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
         self.primaries = {}
+        self.soi = {}
 
         self.show_labels = True
         self.show_trails = True
         self.follow_target = None
-        self._follow_ref = None
         self.hover_target = None
         self.paused = False
 
         self.panning = False
-        self.pan_start_screen = None
-        self.pan_start_offset = None
+        self.pan_last = None
 
         self._last_click_ms = 0
         self._last_click_body = None
@@ -132,9 +138,12 @@ class SpaceScene:
         self.hover_target = None
         self.inspector.clear()
         self.primaries = find_primaries(self.bodies)
+        self.soi = soi_radii(self.primaries)
         self.zoom = clamp_zoom(0.45 * min(self.w, self.h) / view_radius, *self.zoom_bounds)
-        center = max(bodies, key=lambda b: b.mass).pos if bodies else pygame.Vector2(0, 0)
-        self._center_on_point(center)
+        self._zoom_goal = self.zoom
+        self._glide = None
+        self._anchor_to(max(bodies, key=lambda b: b.mass) if bodies else None)
+        self._center_on_point(self.anchor.pos if bodies else pygame.Vector2(0, 0))
 
     def date_text(self):
         return f"Elapsed: {fmt_duration_words(self.sim.t)}" if self.sim.t > 0 else "Start"
@@ -146,9 +155,93 @@ class SpaceScene:
     def _center_on_point(self, pos):
         self.camera_offset = desired_camera_offset_for_target(pos, (self.w, self.h), self.zoom)
 
-    def _center_on_target(self, target):
-        if target is not None:
-            self._center_on_point(target.pos)
+    def _view_centre(self):
+        return self.camera_offset + pygame.Vector2(self.w, self.h) / (2 * self.zoom)
+
+    def _anchor_to(self, body):
+        self.anchor = body
+        self._anchor_pos = body.pos.copy() if body is not None else None
+
+    def _frame_body(self):
+        """Body whose surroundings fill the view: Earth when close to Earth, the Sun when zoomed out."""
+        half = 0.5 * min(self.w, self.h) / self.zoom
+        centre = self._view_centre()
+        best = None
+        for b, soi in self.soi.items():
+            if (soi == math.inf or (half < soi and (b.pos - centre).length() < soi)) and (
+                    best is None or soi < self.soi[best]):
+                best = b
+        return best
+
+    def glide_to(self, body, zoom=None, seconds=None):
+        """Move the view smoothly to a body and stay with it."""
+        if body is None:
+            return
+        goal = clamp_zoom(zoom if zoom is not None else self._zoom_goal, *self.zoom_bounds)
+        offset = self._view_centre() - body.pos
+        if seconds is None:
+            # Longer moves take longer, so nothing whips past.
+            wide = min(goal, self.zoom, 0.35 * min(self.w, self.h) / max(offset.length(), 1e-9))
+            seconds = min(2.4, 0.6 + 0.16 * math.log(goal * self.zoom / wide ** 2))
+        self._anchor_to(body)
+        self.follow_target = body
+        self._glide = [0.0, seconds, offset, self.zoom, goal]
+        self._zoom_goal = goal
+
+    def _glide_at(self, s):
+        """(offset from the anchor, zoom) at progress s. Far trips zoom out, then in again."""
+        _, _, c0, z0, z1 = self._glide
+
+        def leg(a, za, b, zb, u):
+            z = za * (zb / za) ** u
+            same = abs(math.log(zb / za)) < 1e-3
+            f = 1 - u if same else (1 / z - 1 / zb) / (1 / za - 1 / zb)
+            return b + (a - b) * f, z
+
+        end = pygame.Vector2(0, 0)
+        wide = 0.35 * min(self.w, self.h) / max(c0.length(), 1e-9)
+        if wide < 0.5 * min(z0, z1):
+            wide = clamp_zoom(wide, *self.zoom_bounds)
+            mid = c0 * 0.5
+            return leg(c0, z0, mid, wide, 2 * s) if s < 0.5 else leg(mid, wide, end, z1, 2 * s - 1)
+        return leg(c0, z0, end, z1, s)
+
+    def _update_camera(self, dt):
+        if not self.bodies:
+            return
+        if self.anchor not in self.bodies:
+            self._glide = None
+            self._anchor_to(self._frame_body() or max(self.bodies, key=lambda b: b.mass))
+        self.camera_offset += self.anchor.pos - self._anchor_pos
+        self._anchor_pos = self.anchor.pos.copy()
+        half = pygame.Vector2(self.w, self.h) / 2
+
+        if self._glide is not None:
+            self._glide[0] = min(1.0, self._glide[0] + dt / self._glide[1])
+            s = self._glide[0]
+            offset, self.zoom = self._glide_at(s * s * (3 - 2 * s))
+            self.camera_offset = self.anchor.pos + offset - half / self.zoom
+            if s >= 1.0:
+                self._glide = None
+            return
+
+        if self.zoom != self._zoom_goal:
+            pivot = half if self._zoom_pivot is None else self._zoom_pivot
+            before = pivot / self.zoom
+            ratio = self._zoom_goal / self.zoom
+            self.zoom = self._zoom_goal if abs(ratio - 1) < 1e-3 else self.zoom * ratio ** (1 - math.exp(-14 * dt))
+            self.camera_offset += before - pivot / self.zoom
+            if self.follow_target is None:
+                self._free_anchor()
+        if self.follow_target is self.anchor:
+            off = self._view_centre() - self.anchor.pos
+            self.camera_offset -= off * (1 - math.exp(-10 * dt))
+
+    def _free_anchor(self):
+        """When looking around freely, move along with whatever fills the view."""
+        b = self._frame_body()
+        if b is not None and b is not self.anchor:
+            self._anchor_to(b)
 
     def _follow_candidates(self):
         planets = [b for b in self.bodies if not b.is_star]
@@ -159,11 +252,8 @@ class SpaceScene:
         if not candidates:
             self.follow_target = None
             return
-        if self.follow_target not in candidates:
-            self.follow_target = candidates[0]
-        else:
-            i = candidates.index(self.follow_target)
-            self.follow_target = candidates[(i + 1) % len(candidates)]
+        i = candidates.index(self.follow_target) + 1 if self.follow_target in candidates else 0
+        self.glide_to(candidates[i % len(candidates)])
         self.inspector.set_selected(self.follow_target)
 
     def _pick_body_at_screen(self, screen_pos):
@@ -265,43 +355,46 @@ class SpaceScene:
                 target = self.follow_target
                 if target is None and self.bodies:
                     target = max(self.bodies, key=lambda b: b.mass)
-                self._center_on_target(target)
+                self.glide_to(target)
 
-        if event.type == pygame.MOUSEWHEEL:
-            mouse_screen = pygame.Vector2(pygame.mouse.get_pos())
-            before = screen_to_world(mouse_screen, self.camera_offset, self.zoom)
-            if event.y > 0:
-                self.zoom *= ZOOM_STEP
-            elif event.y < 0:
-                self.zoom /= ZOOM_STEP
-            self.zoom = clamp_zoom(self.zoom, *self.zoom_bounds)
-            after = screen_to_world(mouse_screen, self.camera_offset, self.zoom)
-            self.camera_offset += before - after
+        if event.type == pygame.MOUSEWHEEL and event.y:
+            self._glide = None
+            self._zoom_goal = clamp_zoom(self._zoom_goal * ZOOM_STEP ** event.y, *self.zoom_bounds)
+            # Following something: zoom about it. Otherwise: about the mouse.
+            self._zoom_pivot = None if self.follow_target is not None else pygame.Vector2(pygame.mouse.get_pos())
 
         if event.type == pygame.MOUSEMOTION:
             self.hover_target = None if self._over_ui(event.pos) else self._pick_body_at_screen(event.pos)
             if self.panning:
-                delta = pygame.Vector2(event.pos) - self.pan_start_screen
-                self.camera_offset = self.pan_start_offset - delta / self.zoom
+                pos = pygame.Vector2(event.pos)
+                if pos != self.pan_last:
+                    self.follow_target = None
+                    self._glide = None
+                    self._zoom_goal = self.zoom
+                    self.camera_offset -= (pos - self.pan_last) / self.zoom
+                    self.pan_last = pos
+                    self._free_anchor()
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             picked = self._pick_body_at_screen(event.pos)
             if picked is not None:
                 dbl = self._double_clicked(picked)
-                self.follow_target = picked
                 self.inspector.set_selected(picked)
-                if dbl:
-                    self._center_on_target(picked)
+                close = 0.45 * min(self.w, self.h) / (3 * picked.radius)
+                self.glide_to(picked, close if dbl and picked.radius > 1e4 else None)
+            else:
+                self._start_pan(event.pos)
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-            self.panning = True
-            self.pan_start_screen = pygame.Vector2(event.pos)
-            self.pan_start_offset = self.camera_offset.copy()
-            self.follow_target = None
-        elif event.type == pygame.MOUSEBUTTONUP and event.button == 3:
+            self._start_pan(event.pos)
+        elif event.type == pygame.MOUSEBUTTONUP and event.button in (1, 3):
             self.panning = False
 
         return None
+
+    def _start_pan(self, pos):
+        self.panning = True
+        self.pan_last = pygame.Vector2(pos)
 
     # -- simulation -------------------------------------------------------------
     def _apply_engines(self):
@@ -331,6 +424,7 @@ class SpaceScene:
             self.hover_target = None
 
         self.primaries = find_primaries(self.bodies)
+        self.soi = soi_radii(self.primaries)
         self.inspector.set_context(self.primaries)
 
         if not self.paused:
@@ -340,27 +434,21 @@ class SpaceScene:
                 turn = 2 * math.pi * math.sqrt(el["r"] ** 3 / el["mu"]) if el else None
                 b.record_trail(self.sim.t, turn / 150.0 if turn else self.max_dt)
 
-        if self.follow_target is not None:
-            # Move rigidly with the target, then ease out any remaining offset.
-            # Pure easing lags behind fast bodies at high speed and loses them when zoomed in.
-            if self._follow_ref is not None and self._follow_ref[0] is self.follow_target:
-                self.camera_offset += self.follow_target.pos - self._follow_ref[1]
-            self._follow_ref = (self.follow_target, self.follow_target.pos.copy())
-            self.camera_offset = smooth_follow(
-                self.camera_offset, self.follow_target.pos, (self.w, self.h), self.zoom, ui_dt, strength=12.0
-            )
-
+        self._update_camera(ui_dt)
         return None
 
     # -- drawing ------------------------------------------------------------------
     def _update_sky(self):
-        center = self.camera_offset + pygame.Vector2(self.w / 2, self.h / 2) / self.zoom
-        if self._prev_center is not None:
-            d = (center - self._prev_center) * self.zoom
+        """Stars shift only when the view moves, not because the followed body does."""
+        if self.anchor is None:
+            return
+        rel = self._view_centre() - self.anchor.pos
+        if self._prev_center is not None and self._prev_center[0] is self.anchor:
+            d = (rel - self._prev_center[1]) * self.zoom * 0.3
             if d.length() > SKY_MAX_PX_PER_FRAME:
                 d.scale_to_length(SKY_MAX_PX_PER_FRAME)
             self.sky_pan += d
-        self._prev_center = center
+        self._prev_center = (self.anchor, rel)
 
     def _draw_labels(self, screen):
         if not self.show_labels:
@@ -426,8 +514,10 @@ class SpaceScene:
 
         self._draw_selected_orbit(screen)
 
+        sun = next((b for b in self.bodies if b.is_star), None)
         for body in self.bodies:
-            body.draw(screen, self.camera_offset, self.zoom, draw_trail=self._trail_visible(body))
+            body.draw(screen, self.camera_offset, self.zoom, draw_trail=self._trail_visible(body),
+                      t=self.sim.t, sun=sun, primary=self.primaries.get(body))
 
         self._draw_labels(screen)
 

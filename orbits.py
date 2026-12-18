@@ -44,6 +44,12 @@ def find_primaries(bodies):
     return primary
 
 
+def soi_radii(primaries):
+    """Radius of every body's sphere of influence (infinite for the central body)."""
+    return {b: math.inf if p is None else (b.pos - p.pos).length() * (b.mass / p.mass) ** 0.4
+            for b, p in primaries.items()}
+
+
 def primary_for_point(pos, mass, bodies):
     """Primary that a new body of `mass` placed at `pos` would have."""
     class _Probe:

@@ -82,8 +82,8 @@ class PauseMenu:
         screen.blit(dim, (0, 0))
 
         panel = pygame.Surface((self.panel_rect.w, self.panel_rect.h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (0, 0, 0, 190), (0, 0, self.panel_rect.w, self.panel_rect.h), border_radius=18)
-        pygame.draw.rect(panel, (255, 255, 255, 45), (0, 0, self.panel_rect.w, self.panel_rect.h), width=1, border_radius=18)
+        pygame.draw.rect(panel, (0, 0, 0, 190), (0, 0, self.panel_rect.w, self.panel_rect.h))
+        pygame.draw.rect(panel, (255, 255, 255, 45), (0, 0, self.panel_rect.w, self.panel_rect.h), width=1)
 
         t = self.font_title.render(title, True, (235, 235, 235))
         panel.blit(t, (self.panel_rect.w // 2 - t.get_width() // 2, 22))
@@ -97,8 +97,8 @@ class PauseMenu:
             bg_a = 30 if hovered else 18
             bd_a = 55 if hovered else 40
 
-            pygame.draw.rect(panel, (255, 255, 255, bg_a), local, border_radius=12)
-            pygame.draw.rect(panel, (255, 255, 255, bd_a), local, width=1, border_radius=12)
+            pygame.draw.rect(panel, (255, 255, 255, bg_a), local)
+            pygame.draw.rect(panel, (255, 255, 255, bd_a), local, width=1)
 
             s = self.font_ui.render(label, True, (235, 235, 235))
             panel.blit(s, (local.centerx - s.get_width() // 2, local.centery - s.get_height() // 2))

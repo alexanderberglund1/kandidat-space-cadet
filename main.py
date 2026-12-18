@@ -13,7 +13,8 @@ FPS = 60
 
 def main():
     pygame.init()
-    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    # SCALED keeps the whole picture visible on screens and windows of any size.
+    screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.SCALED | pygame.RESIZABLE)
     pygame.display.set_caption("Space Cadet")
     clock = pygame.time.Clock()
 
@@ -36,6 +37,10 @@ def main():
             if event.type == pygame.QUIT:
                 running = False
                 break
+
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                pygame.display.toggle_fullscreen()
+                continue
 
             action = current.handle_event(event)
             if action == "QUIT":

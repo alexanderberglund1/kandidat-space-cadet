@@ -2,40 +2,61 @@
 
 import pygame
 
-TEXT = (236, 238, 245)
-TEXT_DIM = (160, 166, 182)
-TEXT_FAINT = (110, 116, 132)
-ACCENT = (120, 180, 255)
-GOOD = (120, 220, 160)
-BAD = (255, 130, 120)
-WARN = (255, 200, 90)
+# Flight-console look: dark metal, amber lettering, green readouts.
+TEXT = (226, 230, 224)
+TEXT_DIM = (150, 160, 158)
+TEXT_FAINT = (104, 114, 114)
+ACCENT = (255, 176, 64)
+GOOD = (124, 226, 150)
+BAD = (255, 104, 88)
+WARN = (255, 206, 84)
 
-PANEL_BG = (12, 14, 24, 215)
-PANEL_EDGE = (255, 255, 255, 38)
-BTN_BG = (255, 255, 255, 14)
-BTN_HOVER = (255, 255, 255, 34)
-BTN_ACTIVE = (120, 180, 255, 60)
+PANEL_BG = (13, 17, 19, 238)
+PANEL_EDGE = (66, 78, 82)
+CORNER = (150, 166, 168)
+BTN_BG = (30, 37, 40)
+BTN_HOVER = (48, 58, 62)
+BTN_ACTIVE = (74, 54, 22)
 
 _cache = {}
 
 
 def font(size, weight="regular"):
-    """Segoe UI when available (Windows), pygame's default otherwise."""
+    """Bahnschrift (the lettering on road signs and instruments) on Windows, else Segoe UI or pygame's own."""
     key = (size, weight)
     if key not in _cache:
         name = {"regular": "segoeui", "semibold": "segoeuisemibold", "light": "segoeuisemilight"}[weight]
-        if name in pygame.font.get_fonts():
+        if "bahnschrift" in pygame.font.get_fonts():
+            # No bold: pygame can only smear this font. Size and colour set headings apart.
+            _cache[key] = pygame.font.SysFont("bahnschrift", size + 1)
+        elif name in pygame.font.get_fonts():
             _cache[key] = pygame.font.SysFont(name, size)
         else:
             _cache[key] = pygame.font.SysFont(None, int(size * 1.35), bold=(weight == "semibold"))
     return _cache[key]
 
 
-def panel(screen, rect, radius=14, bg=PANEL_BG):
+def panel(screen, rect, radius=0, bg=PANEL_BG):
+    """A console plate: thin frame with bright corner marks."""
     surf = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
-    pygame.draw.rect(surf, bg, surf.get_rect(), border_radius=radius)
-    pygame.draw.rect(surf, PANEL_EDGE, surf.get_rect(), width=1, border_radius=radius)
+    surf.fill(bg)
+    w, h = rect.w - 1, rect.h - 1
+    pygame.draw.rect(surf, PANEL_EDGE, surf.get_rect(), width=1)
+    n = 9
+    for x, y, dx, dy in ((0, 0, n, n), (w, 0, -n, n), (0, h, n, -n), (w, h, -n, -n)):
+        pygame.draw.line(surf, CORNER, (x, y), (x + dx, y), 2 if y == 0 else 1)
+        pygame.draw.line(surf, CORNER, (x, y), (x, y + dy))
     screen.blit(surf, rect.topleft)
+
+
+def gauge(screen, rect, share, color):
+    """A segmented bar, like a tank gauge."""
+    n = 20
+    w = (rect.w + 2) / n
+    lit = 0 if share <= 0.001 else max(1, round(share * n))
+    for i in range(n):
+        seg = pygame.Rect(round(rect.x + i * w), rect.y, round(w) - 2, rect.h)
+        pygame.draw.rect(screen, color if i < lit else (38, 46, 49), seg)
 
 
 def text(screen, s, pos, size=15, color=TEXT, weight="regular", anchor="topleft"):
@@ -46,7 +67,7 @@ def text(screen, s, pos, size=15, color=TEXT, weight="regular", anchor="topleft"
 
 
 class Button:
-    """A clickable rounded rectangle. Position it with .rect each frame, then draw()."""
+    """A clickable console key. Position it with .rect each frame, then draw()."""
 
     def __init__(self, label="", size=14, icon=None):
         self.rect = pygame.Rect(0, 0, 0, 0)
@@ -66,10 +87,8 @@ class Button:
     def draw(self, screen):
         hovered = self.rect.collidepoint(pygame.mouse.get_pos())
         bg = BTN_ACTIVE if self.active else (BTN_HOVER if hovered else BTN_BG)
-        surf = pygame.Surface((self.rect.w, self.rect.h), pygame.SRCALPHA)
-        pygame.draw.rect(surf, bg, surf.get_rect(), border_radius=9)
-        pygame.draw.rect(surf, PANEL_EDGE, surf.get_rect(), width=1, border_radius=9)
-        screen.blit(surf, self.rect.topleft)
+        pygame.draw.rect(screen, bg, self.rect)
+        pygame.draw.rect(screen, ACCENT if self.active else CORNER if hovered else PANEL_EDGE, self.rect, width=1)
         if self.icon is not None:
             self.icon(screen, self.rect, self.color)
         if self.label:
