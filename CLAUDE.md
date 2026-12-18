@@ -7,46 +7,35 @@ real physics and real science, usable for school and science projects.
 
 ## Current status (2026-12-18, start here)
 
-**v0.6 is NOT pushed and NOT released.** It exists only on this computer, as
-local commits on branch `v0.6` (`1c61245`, `8db8955`, `b6518b6`, plus later fixes). `main` and GitHub
-are still at v0.5.0. No v0.6 tag, exe, GitHub release, devlog or website update yet.
-The fixes after the second playtest are a later commit on the same branch, also not pushed.
+**v0.6.0 is released** (2026-12-18): tag, exe, GitHub release, devlog and website update.
+`main` and `v0.6` point at the same commits. No work in progress.
 
-Done in v0.6:
-- Four missions (raise orbit, orbit the Moon, fly past Mars, orbit Mars), burn planner, "Suggest a burn".
-- After the user's first playtest (burns missed, camera flew away, Earth was a plain
-  blue disc, UI not authentic): the probe now flies the exact path shown, the Moon
-  arrival pauses and suggests the braking burn, the camera is tied to a body, planets
-  have pictures, and the UI has a flight-console look.
-- After the second playtest (Moon arrival looked buggy): paths near the Moon stay drawn
-  around the Moon when zoomed out, an edge arrow points to an off-screen probe, labels
-  no longer overlap there, the time bar shows the real speed while slowed down, trails
-  fade in, and the step "Arrive at the Moon" is now "Enter the Moon's gravity".
-- Then: speed readout says which body it is measured from and also shows km/h; the probe's
-  trail is recorded from the exact path (`Flight._record_trail`), smooth at any time speed.
-- Mars now completes at the closest point (not at 500 000 km on the way in), the view moves
-  closer as you pass, and the probe is "Approaching" / "Leaving" instead of "Escaping".
-- The user expected to brake into orbit at Mars; that mission is a fly-by and now says so.
-- New fourth mission "Orbit Mars", asked for by the user, built on the Moon flow: missions
-  with `"orbit": True` pause on arrival and suggest the braking burn. Bigger probe
-  (5 500 kg fuel, 45 kN), ends with about 5% fuel (1.4 km/s). Not yet played by the user.
-- Fixed: at 1 s = 1 year the probe flew past Mars, because scene and path measured the
-  sphere of influence differently. In missions the probe's primary comes from `Flight.eph`.
+What v0.6 plays like:
+- Four missions: raise orbit, orbit the Moon, fly past Mars, orbit Mars. All can be won
+  with only "Suggest a burn".
+- Missions with `"orbit": True` (Moon, Mars orbit) pause on arrival and suggest the braking
+  burn. "Orbit Mars" has a bigger probe (5 500 kg fuel, 45 kN) and ends with about 5% fuel.
+- "Reach Mars" is a fly-by: it completes at the closest point and says no braking is needed.
 
-Tested by script: all missions won with only "Suggest a burn"; plan and flight agree
-within about 1 km for Moon and Mars at five time speeds each; no camera drift;
-`main.py` ran in a real window at about 60 fps.
+Lessons from the user's playtests (keep these working):
+- Near the target, draw paths around it even when zoomed out; seen from Earth, a Moon orbit
+  becomes a row of loops.
+- Show an arrow to the probe when it is off-screen. Keep labels from covering each other.
+- Always say which body a speed is measured from, and show km/h next to km/s.
+- The time bar shows the real speed while time is held back.
+- Scene and path must use the same sphere of influence (`Flight.eph`), or the probe flies
+  past its target at 1 s = 1 year.
+- Say clearly what a mission expects (the user thought the Mars fly-by should brake).
 
 Not checked yet:
-- The user has not played the new version. Ask whether the camera feels right and
+- The user has not played "Orbit Mars", and has not said whether the camera feels right or
   whether the console look is what they meant by "authentic" (KSP, Apollo, SpaceX?).
 - Window resizing and F11 full screen have not been tried by hand.
-- The exe has not been built with the planet pictures.
 
 Known gaps: Earth has no clouds, planets get blurry very close up.
 
-Next: get the user's feedback and fix it. Push and release only when the user says so.
-Update or remove this section when that changes.
+Next: the user's feedback on v0.6, then pick from the roadmap.
+Update this section when that changes.
 
 ## Where things are
 
@@ -118,7 +107,7 @@ Update or remove this section when that changes.
 | v0.3.0 | 2025-12-25 | Menus, pause overlay, inspector, thrusters, Galaxy Demo |
 | v0.4.0 | 2026-01-02 | Energy and orbital parameters in the inspector (game units) |
 | v0.5.0 | 2026-12-17 | Real physics: SI units, leapfrog, honest time warp, real Solar System, SOI primaries, Kepler conic previews. New friendly UI, default speed 1 s = 1 day. Fixed: inspector +/- shared a hitbox, camera lost fast bodies, pause menu overflow |
-| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, fly past Mars, orbit Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Real planet pictures, flight-console UI, smooth body-anchored camera, resizable window. Menu uses `ui.py` fonts, Pluto is a dwarf planet |
+| v0.6.0 | 2026-12-18 | Missions: raise orbit, orbit the Moon, fly past Mars, orbit Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Real planet pictures, flight-console UI, smooth body-anchored camera, resizable window. Menu uses `ui.py` fonts, Pluto is a dwarf planet |
 
 Known limits after v0.6: 2D only (inclinations dropped), no relativity, Moon
 starts circular at an arbitrary phase, very eccentric orbits drift ~2e-4 over
@@ -177,7 +166,7 @@ One planned burn at a time.
 1. Add `src/devlog/posts/YYYY-MM-DD-vX.Y.Z-topic.md` with front matter
    `layout: post.njk`, `title: "YYYY-MM-DD — vX.Y.Z: topic"`, `date: YYYY-MM-DD`.
    Style: short sections, plain language, a Release link, Known limits, What's next.
-2. Update `src/index.njk` (status list, "Latest: vX.Y.Z released on GitHub.",
+2. Update `src/index.njk` (status list, the direct release + download links in `tpl-builds`, "Latest: vX.Y.Z released on GitHub.",
    `footer_right`) and the NEW BUILD lines in `src/assets/terminal.js`.
 3. `npm run build`, then `git add src docs`, commit, `git push origin main`.
 4. Verify live with curl after ~60 s (post URL, homepage "Latest:" line).
