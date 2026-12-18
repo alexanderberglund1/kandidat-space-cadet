@@ -86,6 +86,9 @@ class Probe(Body):
             self.burn = None
             self.burning = False
 
+    def record_trail(self, t, interval):
+        """Nothing to do: Flight records the trail from the exact path."""
+
     def draw(self, screen, camera_offset, zoom, draw_trail=True, primary=None, **_):
         if draw_trail:
             color, self.color = self.color, (105, 116, 128)

@@ -68,7 +68,13 @@ class Body:
             ox -= self.trail_ref.pos.x
             oy -= self.trail_ref.pos.y
         pts = [((x - ox) * zoom, (y - oy) * zoom) for x, y in self.trail] + pts
-        draw_polyline(screen, self.color, pts, 1)
+        # The oldest part fades in, so a trail never starts out of nowhere.
+        n = len(pts) // 4
+        for k in range(8):
+            a, b = n * k // 8, n * (k + 1) // 8
+            if b > a:
+                draw_polyline(screen, tuple(int(c * (k + 0.5) / 8) for c in self.color), pts[a:b + 1], 1)
+        draw_polyline(screen, self.color, pts[n:], 1)
 
     def draw(self, screen, camera_offset, zoom, draw_trail=True, t=0.0, sun=None, primary=None):
         ox, oy = camera_offset.x, camera_offset.y

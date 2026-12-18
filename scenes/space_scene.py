@@ -471,6 +471,11 @@ class SpaceScene:
             shadow = f.render(body.name, True, (0, 0, 0))
             x = int(sp.x - label.get_width() // 2)
             y = int(sp.y - r - gap - label.get_height())
+            if body.kind == "Spacecraft":
+                # Beside it, on the side facing away from what it orbits. Clear of the solar panels.
+                right = primary is None or body.pos.x >= primary.pos.x
+                x = int(sp.x + 24 if right else sp.x - 24 - label.get_width())
+                y = int(sp.y - label.get_height() // 2)
             screen.blit(shadow, (x + 1, y + 1))
             screen.blit(label, (x, y))
 
@@ -553,6 +558,9 @@ class SpaceScene:
             f"Energy drift {drift_txt}",
         ]
 
+    def speed_text(self):
+        return SPEEDS[self.speed_index][1]
+
     def speed_warning(self):
         if self.sim.cpu_limited and not self.paused:
             return f"Computer can't keep up: running at about 1 s = {fmt_duration_words(self.sim.achieved_warp)}"
@@ -562,7 +570,7 @@ class SpaceScene:
         extra = self.science_lines() if self.inspector.details else ()
         self.hud.draw(screen, self.title, self.subtitle, extra)
 
-        self.timebar.draw(screen, self.date_text(), SPEEDS[self.speed_index][1], self.paused, self.speed_warning())
+        self.timebar.draw(screen, self.date_text(), self.speed_text(), self.paused, self.speed_warning())
 
         self.inspector.draw(screen)
         self.hud.draw_help(screen, self.help_groups())

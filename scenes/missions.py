@@ -12,7 +12,7 @@ from predict import Ephemeris, Node, node_axes, node_burn, predict_node, run, su
 from scenes.demo import DemoScene, create_solar_system
 from scenes.space_scene import BASE_HELP, SPEEDS, SpaceScene
 from spacecraft import Probe
-from units import AU, DAY, G, HOUR, MINUTE, R_EARTH, fmt_duration_words, fmt_speed
+from units import AU, DAY, G, HOUR, MINUTE, R_EARTH, fmt_duration_words, fmt_kmh, fmt_speed
 
 PARKING_ALTITUDE = 400e3       # about where the International Space Station flies
 DRAG_DV = 0.05                 # m/s per pixel^2 when dragging a burn: gentle near the centre
@@ -29,13 +29,13 @@ MISSIONS = [
     {
         "key": "moon", "name": "Orbit the Moon", "tag": "Like Apollo 8, 1968",
         "brief": ["Fly 384 000 km to the Moon,", "then brake so its gravity", "can catch you."],
-        "steps": ["Set a course for the Moon", "Arrive at the Moon", "Brake into orbit around it"],
+        "steps": ["Set a course for the Moon", "Enter the Moon's gravity", "Brake into orbit around it"],
         "target": "Moon", "start_day": 0, "trip": 6.5e8, "horizon": 12 * DAY,
     },
     {
         "key": "mars", "name": "Reach Mars", "tag": "Launch window of April 2001",
-        "brief": ["Leave Earth behind and cross", "to another planet. It takes", "more than half a year."],
-        "steps": ["Set a course for Mars", "Leave Earth's gravity behind", "Pass within 500 000 km of Mars"],
+        "brief": ["Leave Earth behind and cross", "to fly past another planet.", "It takes over half a year."],
+        "steps": ["Set a course for Mars", "Leave Earth's gravity behind", "Fly past Mars, within 500 000 km"],
         # 7 April 2001, the day NASA launched Mars Odyssey.
         "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
     },
@@ -104,6 +104,7 @@ class MissionScene(SpaceScene):
         self._plan_job = self._search_job = None
         self._plan_dirty = False
         self._near_target = False
+        self._closed_in = False
         self.done_steps = 0
         self.result = None        # None, "WON" or "LOST"
         self.result_text = ""
@@ -192,6 +193,17 @@ class MissionScene(SpaceScene):
             radius = 1.2e7 if follow.name == "Moon" else 4e8
         self.glide_to(follow, 0.45 * min(self.w, self.h) / radius, seconds=1e-6 if jump else None)
 
+    def _frame_body(self):
+        """Near the target, keep drawing around it even when zoomed out: seen from Earth, an orbit
+        around the moving Moon is a row of loops beside it."""
+        b = self._primary() if self.flying else None
+        if b is not None and b is self.target and b is self.anchor:
+            half = 0.5 * min(self.w, self.h) / self._zoom_goal
+            near = self._glide is not None or (b.pos - self._view_centre()).length() < half + self.soi[b]
+            if near and half < 12 * self.soi[b]:
+                return b
+        return super()._frame_body()
+
     def _frame(self):
         """Index of the body the paths are drawn around."""
         b = self._frame_body()
@@ -229,6 +241,16 @@ class MissionScene(SpaceScene):
             self._slowed = reason
             return cap
         return w
+
+    def speed_text(self):
+        """The speed we really run at, when it is held back."""
+        w = self.warp
+        if self._slowed is None:
+            return super().speed_text()
+        if w < 1.5:
+            return "Real time"
+        unit = next(u for u in (DAY, HOUR, MINUTE, 1) if w >= u)
+        return f"1 second = {fmt_duration_words(round(w / unit) * unit)}"
 
     def speed_warning(self):
         return super().speed_warning() or (self._slowed if not self.paused else None)
@@ -317,11 +339,14 @@ class MissionScene(SpaceScene):
         target = self.target
         moon = target.name == "Moon"
 
+        if not moon and self.result == "WON":
+            return None, "You have flown past Mars, so this mission is done. It doesn't stop there.", None
+
         pass_d, pass_t = path.closest()
         safe = pass_d > target.radius * 1.02
         if (here is target and safe) or (pass_t > now and safe and pass_d < 0.5 * eph.soi[ti]):
             if not moon:
-                return None, "You are on course for Mars. Speed up time and enjoy the ride.", "TRIP"
+                return None, "You are on course. This mission flies past Mars without stopping, so no braking burn is needed.", "TRIP"
             el = eph.elements(path.states[0], ti) if here is target else None
             if el is not None and el["ra"] is not None and el["ra"] < 0.6 * eph.soi[ti]:
                 return None, "You are already in orbit around the Moon.", "TARGET"
@@ -434,7 +459,9 @@ class MissionScene(SpaceScene):
                 bound and el["ra"] < 0.6 * self.eph.soi[i] and el["rp"] > 1.005 * self.target.radius))
         if k == 1:
             return primary is not self.earth and primary.name != "Moon"
-        return (self.probe.pos - self.target.pos).length() < 5e8
+        # Done at the closest point, not before: the pass itself is the thing to see.
+        rel, vel = self.probe.pos - self.target.pos, self.probe.vel - self.target.vel
+        return rel.length() < 5e8 and rel.dot(vel) >= 0
 
     def _check_progress(self):
         if self.result is not None or self.probe.burning:
@@ -479,13 +506,19 @@ class MissionScene(SpaceScene):
 
         if self.target is not None and self._primary() is self.target and not self._near_target:
             self._near_target = True
-            self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600))
+            self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600 if self.target.name == "Moon" else HOUR))
             self.set_view("TARGET")
             if self.target.name == "Moon" and burn is None and self.node is None:
                 # Easy to sail straight past: stop the clock and show the burn that's needed.
                 self.suggest()
             else:
                 self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
+
+        if (self._near_target and not self._closed_in and self.target.name != "Moon"
+                and (self.probe.pos - self.target.pos).length() < 1.2e8):
+            self._closed_in = True
+            if self.follow_target is self.target:
+                self.glide_to(self.target, 0.45 * min(self.w, self.h) / 1e8)  # see the planet as we pass
 
         if self.node is not None and not self.paused and self.plan_burn and self.plan_burn.t_start < self.sim.t:
             self._set_node(None)
@@ -647,7 +680,8 @@ class MissionScene(SpaceScene):
         if hits_target and frame != self.target_index:
             # What happens after the meeting depends on the next burn, so keep it faint.
             k = max(1, path.index(near[1]) + 2 - first)
-            draw_polyline(screen, tuple(int(c * 0.3) for c in color), pts[k - 1:], 1)
+            if not self._draw_capture(screen, path, frame, color):
+                draw_polyline(screen, tuple(int(c * 0.3) for c in color), pts[k - 1:], 1)
             pts = pts[:k]
         draw_polyline(screen, color, pts, 2)
 
@@ -666,7 +700,38 @@ class MissionScene(SpaceScene):
             if near_screen(p):
                 r = max(7, int(min(self.target.screen_radius(z), 3000)))
                 pygame.draw.circle(screen, color, p, r, 1)
-                ui.text(screen, f"{self.target.name} when you get there", (p.x, p.y + r + 4), 12, color, anchor="midtop")
+                if self._primary() is self.target:
+                    return  # nearly there: the name would only cover the probe and the target
+                # Write on the free side: away from the burn marker, or from where the path comes in.
+                other = self._node_screen() if self.node is not None else None
+                if other is None or (other - p).length() > 150:
+                    other = self._to_screen(path, path.states[max(0, path.index(t) - 20)], frame)
+                side = 1 if other.x <= p.x else -1
+                ui.text(screen, f"{self.target.name} when you get there", (p.x + side * (r + 8), p.y), 12, color,
+                        anchor="midleft" if side > 0 else "midright")
+
+    def _draw_capture(self, screen, path, frame, color):
+        """The orbit we end up in around the target, drawn where the target will be when we arrive.
+
+        Returns False if the path doesn't end in such an orbit.
+        """
+        i = self.target_index
+        if path.impact is not None or path.eph.primary(*path.end[:3]) != i:
+            return False
+        el = path.eph.elements(path.end, i)
+        if el["ra"] is None or el["ra"] > path.eph.soi[i]:
+            return False
+        now = path.index(self.sim.t)
+        d = path.dists
+        k = next((k for k in range(now, len(d) - 1) if d[k] < path.eph.soi[i] and d[k] <= d[k + 1]), None)
+        if k is None:
+            return False
+        t = path.times[k]
+        tx, ty, _, _ = path.eph.state(i, t)
+        c = self._to_screen(path, (t, tx, ty), frame)
+        z = self.zoom
+        draw_polyline(screen, color, [(c.x + x * z, c.y + y * z) for x, y in path.relative_points(i)[k:]], 2)
+        return True
 
     def _draw_selected_orbit(self, screen):
         """Called before bodies are drawn, so paths go underneath them."""
@@ -681,6 +746,26 @@ class MissionScene(SpaceScene):
                         name_target=has_target and self.plan is None)
         if planning and self.plan is not None:
             self._draw_path(screen, self.plan, frame, PLAN_COLOR, name_target=has_target)
+
+    def _draw_probe_pointer(self, screen):
+        """When the probe is outside the view, an arrow at the edge shows where it is."""
+        p = world_to_screen(self.probe.pos, self.camera_offset, self.zoom)
+        if -10 < p.x < self.w + 10 and -10 < p.y < self.h + 10:
+            return
+        c = pygame.Vector2(self.w, self.h) / 2
+        d = p - c
+        # Stay clear of the panels.
+        left, right = c.x - 400, c.x - (340 if self.inspector.selected is not None else 60)
+        top, bottom = c.y - 180, c.y - 270
+        k = min((right if d.x > 0 else left) / max(abs(d.x), 1e-9), (bottom if d.y > 0 else top) / max(abs(d.y), 1e-9))
+        at = c + d * k
+        u = d.normalize()
+        n = pygame.Vector2(-u.y, u.x)
+        pygame.draw.polygon(screen, PATH_COLOR, [at + u * 12, at - u * 6 + n * 8, at - u * 6 - n * 8])
+        away = (self.probe.pos - self._primary().pos).length() - self._primary().radius
+        side = -1 if d.x > 0 else 1
+        ui.text(screen, f"Probe, {km(away)} from {the(self._primary())}", (at.x + side * 20, at.y), 13, PATH_COLOR,
+                anchor="midleft" if side > 0 else "midright")
 
     def _draw_marker(self, screen):
         burn = self.probe.burn
@@ -806,7 +891,7 @@ class MissionScene(SpaceScene):
         if self.probe.burn is not None:
             self._draw_countdown(screen, self.probe.burn)
         elif self._can_plan():
-            ui.text(screen, "Click your blue path to plan a burn, or press Suggest a burn", (self.w // 2, self.h - 92), 14,
+            ui.text(screen, "Click your blue path to plan a burn, or press Suggest a burn", (self.w // 2, self.h - 108), 14,
                     ui.TEXT_DIM, anchor="midbottom")
 
     def _draw_instruments(self, screen):
@@ -816,25 +901,36 @@ class MissionScene(SpaceScene):
         el = self.eph.elements(self.sim.state(), i)
         low = el["rp"] - primary.radius
         high = km(el["ra"] - primary.radius) if el["ra"] is not None and el["ra"] < self.eph.soi[i] else "escaping"
+        rel, vel = self.eph.relative(self.sim.state(), i)
+        if high == "escaping" and rel.dot(vel) > 0:
+            lowest = ("LOWEST POINT", "passed", ui.TEXT_DIM, "")
+        elif high == "escaping" and el["ra"] is None:
+            high = "flying past"
+            lowest = ("LOWEST POINT", km(low) if low > 0 else "hits surface", ui.GOOD if low > 0 else ui.BAD, "")
+        else:
+            lowest = ("LOWEST POINT", km(low) if low > 0 else "hits surface", ui.GOOD if low > 0 else ui.BAD, "")
+        # Speed only means something compared with a body, and that body changes along the way.
         cells = [
-            (f"HEIGHT ABOVE {the(primary).upper()}", km(el["r"] - primary.radius), ui.GOOD),
-            ("SPEED", f"{el['v'] / 1e3:.2f} km/s", ui.GOOD),
-            ("LOWEST POINT", km(low) if low > 0 else "hits surface", ui.GOOD if low > 0 else ui.BAD),
-            ("HIGHEST POINT", high, ui.GOOD if el["ra"] is not None else ui.WARN),
+            (f"HEIGHT ABOVE {the(primary).upper()}", km(el["r"] - primary.radius), ui.GOOD, ""),
+            (f"SPEED SEEN FROM {the(primary).upper()}", f"{el['v'] / 1e3:.2f} km/s", ui.GOOD, fmt_kmh(el["v"])),
+            lowest,
+            ("HIGHEST POINT", high, ui.GOOD if el["ra"] is not None else ui.WARN, ""),
         ]
-        cw, h = 190, 66
+        cw, h = 190, 82
         rect = self.panels["instruments"] = pygame.Rect((self.w - cw * len(cells)) // 2, self.h - h - 14, cw * len(cells), h)
         ui.panel(screen, rect)
-        for k, (label, value, col) in enumerate(cells):
+        for k, (label, value, col, note) in enumerate(cells):
             x = rect.x + k * cw
             if k:
                 pygame.draw.line(screen, ui.PANEL_EDGE, (x, rect.y + 10), (x, rect.bottom - 10))
             ui.text(screen, label, (x + cw // 2, rect.y + 10), 11, ui.TEXT_DIM, anchor="midtop")
             ui.text(screen, value, (x + cw // 2, rect.y + 29), 20, col, anchor="midtop")
+            if note:
+                ui.text(screen, note, (x + cw // 2, rect.y + 57), 12, ui.TEXT_DIM, anchor="midtop")
 
     def _draw_countdown(self, screen, burn):
         w, h = 440, 70
-        rect = self.panels["burn"] = pygame.Rect((self.w - w) // 2, self.h - h - 90, w, h)
+        rect = self.panels["burn"] = pygame.Rect((self.w - w) // 2, self.h - h - 106, w, h)
         ui.panel(screen, rect)
         if self.probe.burning:
             head = "Engine burning"
@@ -956,6 +1052,7 @@ class MissionScene(SpaceScene):
         self.draw_world(screen)
         if self.flying:
             self._draw_marker(screen)
+            self._draw_probe_pointer(screen)
         self._draw_mission_panel(screen)
         self._draw_burn_panel(screen)
         self._draw_banner(screen)

@@ -5,6 +5,7 @@ moves the probe along it, so a planned burn ends up exactly where the plan said,
 at any speed. The planets come from the same N-body gravity (predict.Ephemeris).
 """
 
+import math
 import time
 
 from physics import Simulation, _accelerations
@@ -84,6 +85,7 @@ class Flight(Simulation):
         self.achieved_warp = (new - self.t) / real_dt
         t_before, self.t = self.t, new
 
+        self._record_trail(t_before, new)
         s = self.path.state_at(new)
         self.probe.pos.update(s[1], s[2])
         self.probe.vel.update(s[3], s[4])
@@ -98,6 +100,25 @@ class Flight(Simulation):
             self.bodies = [b for b in self.bodies if b is not self.probe]
         self.path.forget_before(new)
         self.eph.forget_before(min(new, self.path.times[0]) - HOUR)
+
+    def _record_trail(self, t0, t1):
+        """Add every bend of the path just flown, so the trail is smooth at any time speed."""
+        p = self.probe
+        if p.trail_ref not in self.planets:
+            return
+        i = self.planets.index(p.trail_ref)
+        for s in self.path.states[self.path.index(t0):]:
+            if s[0] > t1:
+                break
+            if s[0] < t0:
+                continue
+            x, y, _, _ = self.path.eph.state(i, s[0])
+            dx, dy = s[1] - x, s[2] - y
+            # 150 points per turn at the current distance.
+            gap = 2 * math.pi * math.sqrt(math.hypot(dx, dy) ** 3 / self.path.eph.gms[i]) / 150
+            if p._trail_t is None or s[0] - p._trail_t >= gap:
+                p.trail.append((dx, dy))
+                p._trail_t = s[0]
 
     def _move_planets_only(self, dt):
         self.t += max(0.0, dt)

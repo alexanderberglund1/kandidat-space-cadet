@@ -13,7 +13,7 @@ import pygame
 import ui
 from orbits import body_elements, classify, circular_speed
 from units import (
-    fmt_distance, fmt_speed, fmt_accel, fmt_time, fmt_si,
+    fmt_distance, fmt_speed, fmt_kmh, fmt_accel, fmt_time, fmt_si,
     fmt_distance_words, fmt_duration_words, fmt_mass_words, describe_eccentricity,
 )
 
@@ -144,10 +144,15 @@ class InspectorPanel:
         }.get(state, (None, None))
 
         craft = b.kind == "Spacecraft"
+        if craft and state == "ESCAPE":
+            # An open path is normal for a probe: say whether it is on its way in or out.
+            subtitle = f"{kind} · near {the}{pname}"
+            coming = (b.pos - primary.pos).dot(b.vel - primary.vel) < 0
+            status, colour = (f"Approaching {the}{pname}", ui.GOOD) if coming else (f"Leaving {the}{pname}", ui.WARN)
         rows = [
             (f"Height above {the}{pname}", fmt_distance_words(el["r"] - primary.radius)) if craft
             else (f"Distance to {the}{pname}", fmt_distance_words(el["r"])),
-            ("Speed", fmt_speed(el["v"])),
+            ("Speed", f"{fmt_speed(el['v'])}  ({fmt_kmh(el['v'])})"),
         ]
         if el["period"]:
             rows.append(("One orbit takes", fmt_duration_words(el["period"])))

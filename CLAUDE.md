@@ -5,6 +5,45 @@ real physics and real science, usable for school and science projects.
 
 - Readme and in-game text are partly Swedish; the website and devlogs are English.
 
+## Current status (2026-12-18, start here)
+
+**v0.6 is NOT pushed and NOT released.** It exists only on this computer, as
+local commits on branch `v0.6` (`1c61245`, `8db8955`, `b6518b6`, plus later fixes). `main` and GitHub
+are still at v0.5.0. No v0.6 tag, exe, GitHub release, devlog or website update yet.
+The fixes after the second playtest are a later commit on the same branch, also not pushed.
+
+Done in v0.6:
+- Three missions (raise orbit, orbit the Moon, reach Mars), burn planner, "Suggest a burn".
+- After the user's first playtest (burns missed, camera flew away, Earth was a plain
+  blue disc, UI not authentic): the probe now flies the exact path shown, the Moon
+  arrival pauses and suggests the braking burn, the camera is tied to a body, planets
+  have pictures, and the UI has a flight-console look.
+- After the second playtest (Moon arrival looked buggy): paths near the Moon stay drawn
+  around the Moon when zoomed out, an edge arrow points to an off-screen probe, labels
+  no longer overlap there, the time bar shows the real speed while slowed down, trails
+  fade in, and the step "Arrive at the Moon" is now "Enter the Moon's gravity".
+- Then: speed readout says which body it is measured from and also shows km/h; the probe's
+  trail is recorded from the exact path (`Flight._record_trail`), smooth at any time speed.
+- Mars now completes at the closest point (not at 500 000 km on the way in), the view moves
+  closer as you pass, and the probe is "Approaching" / "Leaving" instead of "Escaping".
+- The user expected to brake into orbit at Mars; the mission is a fly-by and now says so.
+  A Mars orbit mission is proposed, not decided (about 1.57 km/s delta-v is left on arrival).
+
+Tested by script: all missions won with only "Suggest a burn"; plan and flight agree
+within about 1 km for Moon and Mars at five time speeds each; no camera drift;
+`main.py` ran in a real window at about 60 fps.
+
+Not checked yet:
+- The user has not played the new version. Ask whether the camera feels right and
+  whether the console look is what they meant by "authentic" (KSP, Apollo, SpaceX?).
+- Window resizing and F11 full screen have not been tried by hand.
+- The exe has not been built with the planet pictures.
+
+Known gaps: Earth has no clouds, planets get blurry very close up.
+
+Next: get the user's feedback and fix it. Push and release only when the user says so.
+Update or remove this section when that changes.
+
 ## Where things are
 
 | What | Local folder | GitHub | Live |

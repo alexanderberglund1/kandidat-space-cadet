@@ -50,6 +50,11 @@ def fmt_speed(v):
     return f"{_num(v)} m/s"
 
 
+def fmt_kmh(v):
+    """Everyday units, to compare with a car or a plane."""
+    return f"{float(f'{v * 3.6:.3g}'):,.0f} km/h".replace(",", " ")
+
+
 def fmt_accel(a):
     if a is None:
         return "N/A"
