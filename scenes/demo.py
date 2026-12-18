@@ -70,6 +70,8 @@ def create_solar_system():
 
         if name != "Earth":
             bodies.append(Body(pos, vel, mass, radius, color, name=name, min_px=min_px))
+            if name == "Pluto":
+                bodies[-1].kind = "Dwarf planet"
             continue
 
         # JPL's "Earth" elements describe the Earth-Moon barycentre. Split it.

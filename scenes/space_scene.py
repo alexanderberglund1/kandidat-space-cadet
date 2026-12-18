@@ -3,6 +3,8 @@
 Units: world coordinates are metres, zoom is pixels per metre, sim time is seconds.
 """
 
+import math
+
 import pygame
 
 import ui
@@ -334,8 +336,9 @@ class SpaceScene:
         if not self.paused:
             for b in self.bodies:
                 el = body_elements(b, self.primaries.get(b))
-                period = el["period"] if el else None
-                b.record_trail(self.sim.t, period / 150.0 if period else self.max_dt)
+                # 150 points per turn at the current distance: dense where the path curves most.
+                turn = 2 * math.pi * math.sqrt(el["r"] ** 3 / el["mu"]) if el else None
+                b.record_trail(self.sim.t, turn / 150.0 if turn else self.max_dt)
 
         if self.follow_target is not None:
             # Move rigidly with the target, then ease out any remaining offset.
@@ -406,10 +409,15 @@ class SpaceScene:
         ui.text(screen, fmt_distance(length_m, trim=True), (x0 + px + 10, y0), 13, col, anchor="midleft")
 
     def _draw_ring(self, screen, body, extra, color, width):
+        if body.screen_radius(self.zoom) > 40:
+            return  # big enough to see, and a ring would look like an orbit
         sp = world_to_screen(body.pos, self.camera_offset, self.zoom)
         if -1e4 < sp.x < 1e4 and -1e4 < sp.y < 1e4:
             r = int(min(body.screen_radius(self.zoom), 5000) + extra)
             pygame.draw.circle(screen, color, (int(sp.x), int(sp.y)), r, width)
+
+    def _trail_visible(self, body):
+        return self.show_trails
 
     def draw_world(self, screen):
         self._update_sky()
@@ -419,7 +427,7 @@ class SpaceScene:
         self._draw_selected_orbit(screen)
 
         for body in self.bodies:
-            body.draw(screen, self.camera_offset, self.zoom, draw_trail=self.show_trails)
+            body.draw(screen, self.camera_offset, self.zoom, draw_trail=self._trail_visible(body))
 
         self._draw_labels(screen)
 
@@ -455,14 +463,16 @@ class SpaceScene:
             f"Energy drift {drift_txt}",
         ]
 
+    def speed_warning(self):
+        if self.sim.cpu_limited and not self.paused:
+            return f"Computer can't keep up: running at about 1 s = {fmt_duration_words(self.sim.achieved_warp)}"
+        return None
+
     def draw_overlays(self, screen):
         extra = self.science_lines() if self.inspector.details else ()
         self.hud.draw(screen, self.title, self.subtitle, extra)
 
-        warning = None
-        if self.sim.cpu_limited and not self.paused:
-            warning = f"Computer can't keep up: running at about 1 s = {fmt_duration_words(self.sim.achieved_warp)}"
-        self.timebar.draw(screen, self.date_text(), SPEEDS[self.speed_index][1], self.paused, warning)
+        self.timebar.draw(screen, self.date_text(), SPEEDS[self.speed_index][1], self.paused, self.speed_warning())
 
         self.inspector.draw(screen)
         self.hud.draw_help(screen, self.help_groups())

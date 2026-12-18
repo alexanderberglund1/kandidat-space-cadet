@@ -40,17 +40,20 @@ real physics and real science, usable for school and science projects.
   with `pygame.image.save` and look at them.
 - Physics checks worth rerunning after physics changes: two-body energy drift
   (~1e-14 over 100 yr), Solar System drift (~1e-10 over 12 yr), inner planet
-  periods within 0.05% of real, identical trajectory regardless of frame timing.
+  periods within 0.05% of real, identical trajectory regardless of frame timing,
+  and each mission still winnable using only "Suggest a burn".
 
 ## Code map
 
 | File | What it does |
 |---|---|
-| `main.py` | Window (1920×1080), scene switching: menu, sandbox, demo |
+| `main.py` | Window (1920×1080), scene switching: menu, missions, sandbox, demo |
 | `physics.py` | `Simulation`: kick-drift-kick leapfrog N-body, no softening. Step = `max_dt / 2^k` from shortest pairwise dynamical time (`eta=0.01`). Warp adds steps; CPU budget 8 ms/frame, reports achieved warp |
 | `orbits.py` | Primaries via nested spheres of influence (Moon → Earth → Sun), osculating Kepler elements with mu = G(M+m), Bound/Escape/Impact, conic points |
 | `bodies.py` | `Body` in SI (m, kg, m/s). `min_px` keeps tiny bodies visible. `engine` = m/s² along direction of travel. Huge discs drawn as visible arc |
 | `sim.py` | Collisions (merge, conserve mass + momentum, heavier body edited in place), despawn |
+| `spacecraft.py` | `Probe` (fuel, thrust, Isp) and `Burn`: finite burns with exact rocket-equation delta-v; `physics.py` splits steps at burn start/end |
+| `predict.py` | `Ephemeris` (planets' future, 1 h steps), `propagate` (probe path incl. burn), burn suggestions (Nelder-Mead). Long work is generators, spread over frames. Read a path's positions through `path.eph`, not the scene's newer one |
 | `units.py` | Real constants (G, AU, M_SUN…), technical and plain-language formatters |
 | `camera.py` | Zoom in px per metre, scale bar, clipped polylines (pygame can't draw huge coords) |
 | `ui.py` | Shared look: Segoe UI fonts, colours, panels, `Button`, drawn icons |
@@ -59,6 +62,7 @@ real physics and real science, usable for school and science projects.
 | `scenes/space_scene.py` | Shared base for sandbox and demo: sim, camera, input, speeds, drawing |
 | `scenes/sandbox.py` | Real Sun, body presets (small rocky / Earth-sized / gas giant), drag-to-launch with hint |
 | `scenes/demo.py` | Real Solar System at J2000 from JPL Keplerian elements, Moon split from Earth-Moon barycentre |
+| `scenes/missions.py` | Missions (data in `MISSIONS`), burn planner UI, paths drawn relative to the body that fills the view, time slows near burns and arrivals |
 | `scenes/menu.py`, `pause_menu.py`, `starfield.py` | Main menu, Esc overlay, wrapping background stars |
 
 ## History
@@ -69,18 +73,17 @@ real physics and real science, usable for school and science projects.
 | v0.3.0 | 2025-12-25 | Menus, pause overlay, inspector, thrusters, Galaxy Demo |
 | v0.4.0 | 2026-01-02 | Energy and orbital parameters in the inspector (game units) |
 | v0.5.0 | 2026-12-17 | Real physics: SI units, leapfrog, honest time warp, real Solar System, SOI primaries, Kepler conic previews. New friendly UI, default speed 1 s = 1 day. Fixed: inspector +/- shared a hitbox, camera lost fast bodies, pause menu overflow |
+| v0.6.0 | unreleased (branch `v0.6`) | Missions: raise orbit, orbit the Moon, reach Mars. Probe with real fuel, burn planner, N-body path preview, "Suggest a burn". Menu uses `ui.py` fonts, Pluto is a dwarf planet |
 
-Known limits after v0.5: 2D only (inclinations dropped), no relativity, Moon
+Known limits after v0.6: 2D only (inclinations dropped), no relativity, Moon
 starts circular at an arbitrary phase, very eccentric orbits drift ~2e-4 over
-20 orbits (variable step size), Pluto is labelled "Planet" (should be "Dwarf planet").
-The main menu still uses pygame's default font, not `ui.py`.
+20 orbits (variable step size). Missions start in orbit: no launch pad, no atmosphere.
+One planned burn at a time.
 
 ## Roadmap
 
-1. **v0.6: spacecraft and missions (recommended next, user not yet confirmed).**
-   A probe launched from Earth with fuel and delta-v, burn planning with orbit
-   preview, missions like "Reach Mars", "Orbit the Moon", "Jupiter slingshot".
-   Builds on the existing engine and conic preview.
+1. **More missions:** Jupiter slingshot, Mars orbit, launch from the ground (needs an
+   atmosphere), several planned burns in a row.
 2. **Science lab scenarios:** Kepler's third law, Lagrange points, binary stars,
    three-body chaos, asteroid belt and Jupiter; record data, graphs, CSV export.
 3. **Sandbox tools:** editable masses, comets and asteroid swarms, moons around a

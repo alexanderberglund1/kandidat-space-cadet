@@ -125,7 +125,7 @@ class InspectorPanel:
     def _summary(self, b, primary, el):
         """(subtitle, status text, status colour, rows) in plain language."""
         pname = (primary.name or "its primary") if primary is not None else None
-        the = "the " if pname == "Sun" else ""
+        the = "the " if pname in ("Sun", "Moon") else ""
 
         if primary is None:
             kind = "Star" if b.is_star else "Body"
@@ -134,7 +134,7 @@ class InspectorPanel:
                 ("Radius", fmt_distance(b.radius, trim=True)),
             ]
 
-        kind = "Star" if b.is_star else ("Moon" if not primary.is_star else "Planet")
+        kind = b.kind or ("Star" if b.is_star else "Moon" if not primary.is_star else "Planet")
         subtitle = f"{kind} · orbits {the}{pname}"
         state = classify(el, primary.radius)
         status, colour = {
@@ -143,19 +143,26 @@ class InspectorPanel:
             "IMPACT": (f"On course to hit {the}{pname}", ui.WARN),
         }.get(state, (None, None))
 
+        craft = b.kind == "Spacecraft"
         rows = [
-            (f"Distance to {the}{pname}", fmt_distance_words(el["r"])),
+            (f"Height above {the}{pname}", fmt_distance_words(el["r"] - primary.radius)) if craft
+            else (f"Distance to {the}{pname}", fmt_distance_words(el["r"])),
             ("Speed", fmt_speed(el["v"])),
         ]
         if el["period"]:
             rows.append(("One orbit takes", fmt_duration_words(el["period"])))
         rows.append(("Orbit shape", describe_eccentricity(el["e"])))
-        if el["ra"] is not None:
+        if craft:
+            low = fmt_distance(el["rp"] - primary.radius, trim=True)
+            high = fmt_distance(el["ra"] - primary.radius, trim=True) if el["ra"] is not None else "no limit"
+            rows.append(("Lowest / highest", f"{low} / {high}"))
+        elif el["ra"] is not None:
             rows.append(("Closest / farthest", f"{fmt_distance(el['rp'], trim=True)} / {fmt_distance(el['ra'], trim=True)}"))
         else:
             rows.append(("Closest approach", fmt_distance(el["rp"], trim=True)))
         rows.append(("Mass", fmt_mass_words(b.mass)))
-        rows.append(("Radius", fmt_distance(b.radius, trim=True)))
+        if not craft:
+            rows.append(("Radius", fmt_distance(b.radius, trim=True)))
         return subtitle, status, colour, rows
 
     def _detail_rows(self, b, primary, el):

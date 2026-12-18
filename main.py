@@ -4,6 +4,7 @@ import pygame
 from scenes.menu import MenuScene
 from scenes.sandbox import SandboxScene
 from scenes.demo import DemoScene
+from scenes.missions import MissionScene
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -24,9 +25,8 @@ def main():
 
     menu = MenuScene(fonts, (WIDTH, HEIGHT))
 
-    state = "MENU"
-    sandbox = None
-    demo = None
+    scenes = {"MISSIONS": MissionScene, "SANDBOX": SandboxScene, "DEMO": DemoScene}
+    current = menu
 
     running = True
     while running:
@@ -37,50 +37,20 @@ def main():
                 running = False
                 break
 
-            if state == "MENU":
-                next_state = menu.handle_event(event)
-                if next_state == "QUIT":
-                    running = False
-                    break
-
-                if next_state == "SANDBOX":
-                    sandbox = SandboxScene(fonts, (WIDTH, HEIGHT))
-                    state = "SANDBOX"
-
-                elif next_state == "DEMO":
-                    demo = DemoScene(fonts, (WIDTH, HEIGHT))
-                    state = "DEMO"
-
-            elif state == "SANDBOX":
-                next_state = sandbox.handle_event(event)
-                if next_state == "MENU":
-                    state = "MENU"
-                elif next_state == "QUIT":
-                    running = False
-                    break
-
-            elif state == "DEMO":
-                next_state = demo.handle_event(event)
-                if next_state == "MENU":
-                    state = "MENU"
-                elif next_state == "QUIT":
-                    running = False
-                    break
+            action = current.handle_event(event)
+            if action == "QUIT":
+                running = False
+                break
+            if action == "MENU":
+                current = menu
+            elif action in scenes:
+                current = scenes[action](fonts, (WIDTH, HEIGHT))
 
         if not running:
             break
 
-        if state == "MENU":
-            menu.update(dt)
-            menu.draw(screen)
-
-        elif state == "SANDBOX":
-            sandbox.update(dt)
-            sandbox.draw(screen)
-
-        elif state == "DEMO":
-            demo.update(dt)
-            demo.draw(screen)
+        current.update(dt)
+        current.draw(screen)
 
         pygame.display.flip()
 

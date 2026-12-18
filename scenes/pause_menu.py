@@ -1,10 +1,12 @@
 import pygame
 
+import ui
+
 
 class PauseMenu:
     def __init__(self, fonts, size):
-        self.font_title = fonts["title"]
-        self.font_ui = fonts["ui"]
+        self.font_title = ui.font(38, "semibold")
+        self.font_ui = ui.font(16)
         self.w, self.h = size
 
         self.open = False

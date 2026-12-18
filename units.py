@@ -126,6 +126,8 @@ def fmt_mass_words(kg):
         return f"{_num(kg / M_SUN, 3, trim=True)} × the Sun"
     if kg >= 1e-4 * M_EARTH:
         return f"{_num(kg / M_EARTH, 3, trim=True)} × Earth"
+    if kg < 1e6:
+        return f"{kg:,.0f} kg".replace(",", " ")
     return f"{kg:.3g} kg"
 
 

@@ -127,6 +127,10 @@ class Simulation:
         uys = [b.user_acc.y for b in bs]
         return xs, ys, vxs, vys, gms, rs, uxs, uys
 
+    def _burns(self):
+        """(index, burn) for every spacecraft with a burn scheduled or running."""
+        return [(i, b.burn) for i, b in enumerate(self.bodies) if b.burn is not None]
+
     def _write_back(self, xs, ys, vxs, vys, ax, ay, uxs, uys):
         for i, b in enumerate(self.bodies):
             b.pos.update(xs[i], ys[i])
@@ -156,8 +160,12 @@ class Simulation:
         ax, ay = self._acc
 
         n = len(xs)
+        t_begin = self.t
+        burns = self._burns()
         while True:
             dt = self.choose_dt(warp)
+            for _, burn in burns:
+                dt = burn.limit_step(self.t, dt)
             if self._owed < dt:
                 break
 
@@ -165,6 +173,11 @@ class Simulation:
             for i in range(n):
                 vxs[i] += h * (ax[i] + uxs[i])
                 vys[i] += h * (ay[i] + uys[i])
+            for i, burn in burns:
+                k = burn.impulse(self.t, self.t + h)
+                vxs[i] += k * burn.ux
+                vys[i] += k * burn.uy
+            for i in range(n):
                 xs[i] += dt * vxs[i]
                 ys[i] += dt * vys[i]
 
@@ -173,6 +186,10 @@ class Simulation:
             for i in range(n):
                 vxs[i] += h * (ax[i] + uxs[i])
                 vys[i] += h * (ay[i] + uys[i])
+            for i, burn in burns:
+                k = burn.impulse(self.t + h, self.t + dt)
+                vxs[i] += k * burn.ux
+                vys[i] += k * burn.uy
 
             self._owed -= dt
             advanced += dt
@@ -186,6 +203,7 @@ class Simulation:
                 self._E0 = None
                 xs, ys, vxs, vys, gms, rs, uxs, uys = self._extract()
                 n = len(xs)
+                burns = self._burns()
                 ax, ay, self._tmin, hit = _accelerations(xs, ys, gms, rs)
 
             if time.perf_counter() - start > self.cpu_budget_s:
@@ -196,6 +214,11 @@ class Simulation:
 
         self._acc = (ax, ay)
         self._write_back(xs, ys, vxs, vys, ax, ay, uxs, uys)
+        for i, burn in burns:
+            if burn.t_start < self.t and burn.t_end > t_begin:
+                self._thrusting = True
+                self._E0 = None
+            self.bodies[i].sync(self.t)
         self.achieved_warp = advanced / real_dt if real_dt > 0 else 0.0
 
     # -- diagnostics ----------------------------------------------------

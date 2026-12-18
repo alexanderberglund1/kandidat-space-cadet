@@ -17,6 +17,9 @@ class Body:
     which at solar-system scale is almost always.
     """
 
+    kind = None  # what to call it, when it isn't simply a star, planet or moon
+    burn = None  # rocket burn (spacecraft only, see spacecraft.py)
+
     def __init__(self, pos, vel, mass, radius, color, is_star=False, name=None, min_px=3):
         self.pos = pygame.Vector2(pos)
         self.vel = pygame.Vector2(vel)
@@ -29,6 +32,7 @@ class Body:
 
         self.trail = deque(maxlen=TRAIL_POINTS)
         self._trail_t = None
+        self.trail_ref = None  # when set, the trail is drawn as seen from this body
 
         self.acc = pygame.Vector2(0, 0)       # gravity only
         self.last_acc = pygame.Vector2(0, 0)  # gravity + thrusters
@@ -40,19 +44,35 @@ class Body:
 
     def record_trail(self, t, interval):
         if self._trail_t is None or t - self._trail_t >= interval or t < self._trail_t:
-            self.trail.append((self.pos.x, self.pos.y))
+            ref = self.trail_ref
+            self.trail.append((self.pos.x, self.pos.y) if ref is None
+                              else (self.pos.x - ref.pos.x, self.pos.y - ref.pos.y))
             self._trail_t = t
 
     def clear_trail(self):
         self.trail.clear()
         self._trail_t = None
 
+    def set_trail_ref(self, ref):
+        if ref is not self.trail_ref:
+            self.trail_ref = ref
+            self.clear_trail()
+
+    def _draw_trail(self, screen, camera_offset, zoom):
+        if len(self.trail) < 2:
+            return
+        ox, oy = camera_offset.x, camera_offset.y
+        pts = [((self.pos.x - ox) * zoom, (self.pos.y - oy) * zoom)]
+        if self.trail_ref is not None:
+            ox -= self.trail_ref.pos.x
+            oy -= self.trail_ref.pos.y
+        pts = [((x - ox) * zoom, (y - oy) * zoom) for x, y in self.trail] + pts
+        draw_polyline(screen, self.color, pts, 1)
+
     def draw(self, screen, camera_offset, zoom, draw_trail=True):
         ox, oy = camera_offset.x, camera_offset.y
-        if draw_trail and len(self.trail) > 1:
-            pts = [((x - ox) * zoom, (y - oy) * zoom) for x, y in self.trail]
-            pts.append(((self.pos.x - ox) * zoom, (self.pos.y - oy) * zoom))
-            draw_polyline(screen, self.color, pts, 1)
+        if draw_trail:
+            self._draw_trail(screen, camera_offset, zoom)
 
         sx = (self.pos.x - ox) * zoom
         sy = (self.pos.y - oy) * zoom

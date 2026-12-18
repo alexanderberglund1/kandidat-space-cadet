@@ -1,7 +1,10 @@
 import math
 import random
 import pygame
+import ui
 from starfield import Starfield
+
+VERSION = "v0.6.0"
 
 LOW_W = 640
 LOW_H = 360
@@ -282,8 +285,8 @@ class Flyby:
 
 class MenuScene:
     def __init__(self, fonts, size):
-        self.font_title = fonts["title"]
-        self.font = fonts["ui"]
+        self.font_title = ui.font(56, "semibold")
+        self.font = ui.font(20)
         self.w, self.h = size
 
         self.low = pygame.Surface((LOW_W, LOW_H), pygame.SRCALPHA)
@@ -297,6 +300,7 @@ class MenuScene:
         self._next_spawn = 2.5
 
         self.hover = None
+        self._rect_missions = pygame.Rect(0, 0, 0, 0)
         self._rect_sandbox = pygame.Rect(0, 0, 0, 0)
         self._rect_demo = pygame.Rect(0, 0, 0, 0)
         self._rect_quit = pygame.Rect(0, 0, 0, 0)
@@ -316,7 +320,7 @@ class MenuScene:
         self._vignette = None
         self._vignette_size = None
 
-        self.version = "v0.4.0"
+        self.version = VERSION
 
         self.twinkles = []
         for _ in range(18):
@@ -390,6 +394,8 @@ class MenuScene:
         self.flybys.append(Flyby(kind, pos, vel, self._rng))
 
     def _hit_test(self, pos):
+        if self._rect_missions.collidepoint(pos):
+            return "MISSIONS"
         if self._rect_sandbox.collidepoint(pos):
             return "SANDBOX"
         if self._rect_demo.collidepoint(pos):
@@ -516,8 +522,9 @@ class MenuScene:
         x0 = cx - self.block_w // 2
         y = title_y + 90
 
+        y = self._draw_option(screen, "Missions", x0 + 20, y, self.hover == "MISSIONS", self._rect_missions)
         y = self._draw_option(screen, "Sandbox", x0 + 20, y, self.hover == "SANDBOX", self._rect_sandbox)
-        y = self._draw_option(screen, "Galaxy Demo", x0 + 20, y, self.hover == "DEMO", self._rect_demo)
+        y = self._draw_option(screen, "Solar System", x0 + 20, y, self.hover == "DEMO", self._rect_demo)
         y = self._draw_option(screen, "Quit", x0 + 20, y, self.hover == "QUIT", self._rect_quit)
 
         ver = self.font.render(self.version, True, (160, 160, 170))
