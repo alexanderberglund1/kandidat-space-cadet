@@ -4,7 +4,7 @@ import pygame
 import ui
 from starfield import Starfield
 
-VERSION = "v0.6.0"
+VERSION = "v0.6.5"
 
 LOW_W = 640
 LOW_H = 360
