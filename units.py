@@ -116,6 +116,18 @@ def fmt_duration_words(s):
             return f"{num} {one if num == '1' else many}"
 
 
+def the(body):
+    return f"the {body.name}" if body.name in ("Sun", "Moon") else body.name
+
+
+def km(m):
+    """Distances people compare with each other, always in km."""
+    k = m / 1e3
+    if k >= 1e6:
+        return f"{k / 1e6:.1f} million km"
+    return f"{k:,.0f} km".replace(",", " ")
+
+
 def fmt_distance_words(m):
     if m is None:
         return "—"

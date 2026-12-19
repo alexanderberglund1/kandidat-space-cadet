@@ -161,6 +161,15 @@ class Path:
                 out.add(s)
         return out
 
+    def until(self, t):
+        """The same path, cut off at time t so it can be continued another way."""
+        out = Path(self.eph, self.target)
+        for s in self.states:
+            if s[0] > t + 1e-6:
+                break
+            out.add(s)
+        return out
+
     def joined(self, other, t):
         """This path until time t, then the other one."""
         out = Path(self.eph, self.target)
@@ -213,6 +222,18 @@ class Path:
         if self.dists[k0] < soi:
             return None
         return next((self.times[k] for k in range(k0, len(self.dists)) if self.dists[k] < soi), None)
+
+    def captured_at(self, now):
+        """When a path that ends in orbit around the target first passes closest to it, else None."""
+        i = self.target
+        if i is None or self.impact is not None or self.eph.primary(*self.end[:3]) != i:
+            return None
+        el = self.eph.elements(self.end, i)
+        if el["ra"] is None or el["ra"] > self.eph.soi[i]:
+            return None
+        d = self.dists
+        return next((self.times[k] for k in range(self.index(now), len(d) - 1)
+                     if d[k] < self.eph.soi[i] and d[k] <= d[k + 1]), None)
 
     @property
     def end(self):

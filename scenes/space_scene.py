@@ -453,12 +453,15 @@ class SpaceScene:
             self.sky_pan += d
         self._prev_center = (self.anchor, rel)
 
+    def _has_label(self, body):
+        return bool(body.name)
+
     def _draw_labels(self, screen):
         if not self.show_labels:
             return
         f = ui.font(13, "semibold")
         for body in self.bodies:
-            if not body.name:
+            if not self._has_label(body):
                 continue
             sp = world_to_screen(body.pos, self.camera_offset, self.zoom)
             if not (-50 < sp.x < self.w + 50 and -50 < sp.y < self.h + 50):

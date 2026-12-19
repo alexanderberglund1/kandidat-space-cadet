@@ -47,9 +47,18 @@ class Flight(Simulation):
 
     def cancel_burns(self, at_least=None):
         """Drop all burns, and stop the engine if it is running."""
+        burn = self.probe.burn
         self.probe.burns = []
         self.probe.burning = False
-        self.recalculate(at_least)
+        if burn is None or burn.t_start <= self.t:
+            self.recalculate(at_least)
+            return
+        # The coast up to the burn stays exactly as it was: worked out again from here it would
+        # differ a little, which grows to many km at another planet.
+        self._extending = None
+        path = self.path.until(burn.t_start)
+        self.path = run(propagate(self.eph, path.end, None, self.target,
+                                  horizon=self.horizon, path=path, at_least=at_least))
 
     def _extend(self, until, deadline):
         """Work out more of the path. Keeps some in hand so the drawn orbit stays whole."""
