@@ -246,9 +246,11 @@ class Path:
         return pts
 
 
-def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY, path=None):
+def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY, path=None,
+              at_least=None):
     """Generator returning a Path. With no t_end, shows whole orbits, or `horizon` if it escapes.
 
+    `at_least` is a time it must reach even if that takes several orbits.
     Give `path` to continue an existing one from its end.
     """
     if path is None:
@@ -265,7 +267,7 @@ def propagate(eph, state, burn=None, target=None, t_end=None, horizon=30 * DAY, 
             span = horizon
             if el["period"] and el["ra"] < eph.soi[p]:
                 span = min(horizon, el["period"] * (2.1 if el["period"] < DAY else 1.02))
-            t_end = t + span
+            t_end = t + span if at_least is None else max(t + span, at_least)
             path.span = span
         if t_end is not None and t >= t_end - 1e-6:
             break

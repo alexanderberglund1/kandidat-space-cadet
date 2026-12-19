@@ -1,7 +1,7 @@
 """Flying a probe: the path you are shown is the path you fly.
 
 There is a single calculated trajectory. The preview draws it, and time simply
-moves the probe along it, so a planned burn ends up exactly where the plan said,
+moves the probe along it, so planned burns end up exactly where the plan said,
 at any speed. The planets come from the same N-body gravity (predict.Ephemeris).
 """
 
@@ -33,22 +33,23 @@ class Flight(Simulation):
         p = self.probe
         return (self.t, p.pos.x, p.pos.y, p.vel.x, p.vel.y)
 
-    def recalculate(self):
-        """New path from here, including the burn if one is ordered."""
+    def recalculate(self, at_least=None):
+        """New path from here without any burns, at least until the time given."""
         self._extending = None
-        self.path = run(propagate(self.eph, self.state(), self.probe.burn, self.target, horizon=self.horizon))
+        self.path = run(propagate(self.eph, self.state(), None, self.target,
+                                  horizon=self.horizon, at_least=at_least))
 
-    def order_burn(self, burn, plan):
-        """Fly a planned burn: coast to its start, then follow the plan."""
+    def order_burns(self, burns, path):
+        """Fly planned burns: coast to the first one, then follow the plan's path."""
         self._extending = None
-        self.probe.burn = burn
-        self.path = self.path.joined(plan, burn.t_start)
+        self.probe.burns = list(burns)
+        self.path = self.path.joined(path, path.times[0])
 
-    def cancel_burn(self):
-        """Drop the burn, or stop the engine if it is running."""
-        self.probe.burn = None
+    def cancel_burns(self, at_least=None):
+        """Drop all burns, and stop the engine if it is running."""
+        self.probe.burns = []
         self.probe.burning = False
-        self.recalculate()
+        self.recalculate(at_least)
 
     def _extend(self, until, deadline):
         """Work out more of the path. Keeps some in hand so the drawn orbit stays whole."""
@@ -90,8 +91,7 @@ class Flight(Simulation):
         self.probe.pos.update(s[1], s[2])
         self.probe.vel.update(s[3], s[4])
         self.last_dt = self.path.step_at(new)
-        burn = self.probe.burn
-        self._thrusting = burn is not None and burn.t_start < new and burn.t_end > t_before
+        self._thrusting = any(b.t_start < new and b.t_end > t_before for b in self.probe.burns)
         self.probe.sync(new)
         self._place_planets()
 

@@ -6,6 +6,7 @@ exact, dv = ve * ln(m1 / m2), so a burn always delivers precisely the delta-v
 its fuel is worth, whatever the step size.
 """
 
+import copy
 import math
 
 import pygame
@@ -60,9 +61,20 @@ class Probe(Body):
         self.thrust = thrust
         self.ve = isp * G0
         self.mdot = thrust / self.ve
-        self.burn = None
+        self.burns = []           # ordered burns, the next one first
         self.burning = False
         self.heading = pygame.Vector2(1, 0)
+
+    @property
+    def burn(self):
+        """The burn under way, or the next one."""
+        return self.burns[0] if self.burns else None
+
+    def with_mass(self, mass):
+        """A copy for planning, as the probe is when it weighs this much."""
+        out = copy.copy(self)
+        out.mass, out.burns = mass, []
+        return out
 
     @property
     def fuel(self):
@@ -76,15 +88,15 @@ class Probe(Body):
         return Burn(t_node, dvx, dvy, self.mass, self.ve, self.mdot)
 
     def sync(self, t):
-        """Update mass from the burn. Called by the simulation after it advances."""
+        """Update mass from the burns. Called by the simulation after it advances."""
         self.burning = False
-        if self.burn is None:
-            return
-        self.mass = self.burn.mass_at(t)
-        self.burning = self.burn.active(t)
-        if t >= self.burn.t_end - 1e-6:
-            self.burn = None
-            self.burning = False
+        while self.burns:
+            burn = self.burns[0]
+            self.mass = burn.mass_at(t)
+            if t < burn.t_end - 1e-6:
+                self.burning = burn.active(t)
+                return
+            del self.burns[0]
 
     def record_trail(self, t, interval):
         """Nothing to do: Flight records the trail from the exact path."""
