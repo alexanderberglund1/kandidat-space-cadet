@@ -112,6 +112,10 @@ class MissionScene(SpaceScene):
         self._drawn = []          # screen points of the paths drawn this frame
         self.drag = False
         self._search_job = None
+        self.view = None          # the view button in use, None once the player moves the camera
+        self._view_primary = None
+        self._departing = False   # the camera follows the probe away from Earth
+        self._was_burning = False
         self._near_target = False
         self._closed_in = False
         self.done_steps = 0
@@ -149,10 +153,10 @@ class MissionScene(SpaceScene):
         self.speed_index = [s for s, _ in SPEEDS].index(self.default_speed)
         self.paused = False
         self.choosing = False
-        self.view_buttons = {"ORBIT": ui.Button("My orbit", size=13)}
+        self.view_buttons = {"PROBE": ui.Button("Probe", size=12), "ORBIT": ui.Button("My orbit", size=12)}
         if self.target is not None:
-            self.view_buttons["TARGET"] = ui.Button(self.target.name, size=13)
-            self.view_buttons["TRIP"] = ui.Button("Whole trip", size=13)
+            self.view_buttons["TARGET"] = ui.Button(self.target.name, size=12)
+            self.view_buttons["TRIP"] = ui.Button("Whole trip", size=12)
         self.set_view("ORBIT", jump=True)
 
     # -- small helpers ------------------------------------------------------
@@ -208,8 +212,54 @@ class MissionScene(SpaceScene):
     def _primary(self):
         return self.primaries.get(self.probe)
 
+    def glide_to(self, body, zoom=None, seconds=None):
+        super().glide_to(body, zoom, seconds)
+        self.view = None  # set_view fills it in
+
+    def _probe_zoom(self):
+        """Wide enough to keep the body the probe is near in the picture."""
+        away = (self.probe.pos - self._primary().pos).length()
+        return 0.45 * min(self.w, self.h) / (1.25 * away)
+
+    def _follow_probe(self):
+        """Pull back as the probe leaves, then show the whole trip. Ends when the player moves the camera."""
+        if self.view != "PROBE":
+            self._departing = False
+            return
+        if self._primary() is not self._view_primary:
+            self.set_view("PROBE")  # another body to keep in view: glide, don't jump
+            return
+        if self._glide is None:
+            self._zoom_goal, self._zoom_pivot = self._probe_zoom(), None
+        burn = self.probe.burn
+        far = (self.probe.pos - self.earth.pos).length() > 10 * R_EARTH
+        if self._departing and far and (burn is None or burn.t_start - self.sim.t > HOUR):
+            self._departing = False
+            self.set_view("TRIP")
+
+    def _tell(self, before):
+        """Say what just happened on the way."""
+        now, burning = self.sim.t, self.probe.burning
+        coming = next((e for e in self.trip if e.t > now), None)
+        for e in self.trip:
+            if not before < e.t <= now:
+                continue
+            if e.kind == "burn":
+                self.say(f"Engine on: {e.title}.", 8.0)
+            elif e.kind == "leave":
+                self.say(f"You have left {the(self.earth)}'s gravity. From here the Sun steers you.", 8.0)
+            elif e.kind == "half":
+                self.say("Halfway there. The engine is off and you are on course.", 8.0)
+        if self._was_burning and not burning and self.result is None and coming is not None:
+            self.say(f"Engine off, now you coast. Next: {coming.title[0].lower()}{coming.title[1:]}, "
+                     f"in {fmt_duration_words(coming.t - now)}. Speed up time at the top.", 12.0)
+        self._was_burning = burning
+
     def set_view(self, which, jump=False):
-        if which == "ORBIT":
+        if which == "PROBE":
+            follow, radius = self.probe, None
+            self._view_primary = self._primary()
+        elif which == "ORBIT":
             follow = self._primary() or self.earth
             i = self.planets.index(follow)
             el = self.eph.elements(self.sim.state(), i)
@@ -222,7 +272,9 @@ class MissionScene(SpaceScene):
         else:
             follow = self.target
             radius = 1.2e7 if follow.name == "Moon" else 1.8e7 if self.stopping else 4e8
-        self.glide_to(follow, 0.45 * min(self.w, self.h) / radius, seconds=1e-6 if jump else None)
+        zoom = self._probe_zoom() if radius is None else 0.45 * min(self.w, self.h) / radius
+        self.glide_to(follow, zoom, seconds=1e-6 if jump else None)
+        self.view = which
 
     @property
     def overview(self):
@@ -361,9 +413,11 @@ class MissionScene(SpaceScene):
         self.ordered = self.plan.nodes
         self._clear_plan()
         self._update_trip()
-        if self.target is not None and self.follow_target is self.target and self._primary() is not self.target:
-            self.set_view("TRIP")  # planned at the target, but the flight starts here
-        self.message = None
+        if self.target is not None and self._primary() is not self.target:
+            self.set_view("PROBE")  # this is where things happen now
+            self._departing = self._primary() is self.earth
+        wait = max(0.0, self.probe.burn.t_start - self.sim.t)
+        self.say(f"Engine starts in {fmt_duration_words(wait)}. Move the camera whenever you like.", 8.0)
         self.paused = False
 
     def remove_burn(self):
@@ -572,6 +626,7 @@ class MissionScene(SpaceScene):
             if self.message[1] <= 0:
                 self.message = None
 
+        before = self.sim.t
         super().update(dt)
 
         if not self.flying:
@@ -617,6 +672,8 @@ class MissionScene(SpaceScene):
 
         self._work()
         self._check_progress()
+        self._tell(before)
+        self._follow_probe()
 
     # -- input ---------------------------------------------------------------------
     def handle_event(self, event):
@@ -631,7 +688,10 @@ class MissionScene(SpaceScene):
                     self.start(i)
                     break
             return None
-        return super().handle_event(event)
+        out = super().handle_event(event)
+        if event.type == pygame.MOUSEWHEEL or (event.type == pygame.MOUSEMOTION and self.panning):
+            self.view = None
+        return out
 
     def _over_ui(self, pos):
         return super()._over_ui(pos) or any(r.collidepoint(pos) for r in self.panels.values())
@@ -938,8 +998,11 @@ class MissionScene(SpaceScene):
             return
 
         here = world_to_screen(self.probe.pos, self.camera_offset, self.zoom)
+        if self.probe.burning:
+            pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.008)
+            pygame.draw.circle(screen, PLAN_COLOR, here, round(10 + 8 * pulse), 2)
         pygame.draw.circle(screen, PATH_COLOR, here, 9, 2)
-        spots = [(here, "You are here", PATH_COLOR)]
+        spots = [(here, "You are here, engine on" if self.probe.burning else "You are here", PATH_COLOR)]
         end = None
         for e in events:
             if e.t <= now:
@@ -1064,6 +1127,7 @@ class MissionScene(SpaceScene):
         y += 20
         for i, b in enumerate(self.view_buttons.values()):
             b.rect = pygame.Rect(x + i * (bw + 8), y, bw, 30)
+            b.active = list(self.view_buttons)[i] == self.view
             b.draw(screen)
         y += 42
         half = (inner - 8) // 2
@@ -1135,8 +1199,11 @@ class MissionScene(SpaceScene):
         else:
             head = f"{which} is next" if which else "Burn planned"
             sub = f"Starts in {fmt_duration_words(round(max(0.0, burn.t_start - self.sim.t)))}"
-        ui.text(screen, head, (rect.x + 18, rect.y + 12), 17, PLAN_COLOR, "semibold")
-        ui.text(screen, sub, (rect.x + 18, rect.y + 38), 13, ui.TEXT_DIM)
+        ui.text(screen, head, (rect.x + 18, rect.y + 10), 17, PLAN_COLOR, "semibold")
+        ui.text(screen, sub, (rect.x + 18, rect.y + 34), 13, ui.TEXT_DIM)
+        if self.probe.burning:
+            ui.gauge(screen, pygame.Rect(rect.x + 18, rect.y + 55, 270, 7),
+                     (self.sim.t - burn.t_start) / burn.duration, PLAN_COLOR)
         self.btn_remove.label = "Stop engine" if self.probe.burning else "Cancel"
         self.btn_remove.rect = pygame.Rect(rect.right - 128, rect.y + 17, 110, 36)
         self.btn_remove.draw(screen)

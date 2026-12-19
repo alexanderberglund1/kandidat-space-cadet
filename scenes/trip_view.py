@@ -57,6 +57,8 @@ def draw_panel(screen, scene, events):
     ui.text(screen, f"{total} in all", (rect.right - 16, y), 12, ui.TEXT_DIM, anchor="topright")
     ui.gauge(screen, pygame.Rect(x, y + 24, WIDTH - 32, 10), done, HERE)
     y += 54
+    # The burn under way has started but isn't done.
+    running = [e for e in events if e.kind == "burn" and e.t <= now][-1:] if scene.probe.burning else []
 
     line_x = x + 56
     pygame.draw.line(screen, ui.PANEL_EDGE, (line_x, y + 8), (line_x, y + 8 + 42 * (len(rows) - 1)), 1)
@@ -69,7 +71,7 @@ def draw_panel(screen, scene, events):
             ui.text(screen, f"near {the(scene._primary())}" if not scene._primary().is_star else "between the planets",
                     (line_x + 16, y + 18), 12, ui.TEXT_DIM)
         else:
-            past = t <= now
+            past = t <= now and e not in running
             col = ui.TEXT_FAINT if past else {"burn": BURN, "goal": ui.GOOD, "warn": ui.WARN}.get(e.kind, ui.TEXT)
             ui.text(screen, f"{share(events, t):.0%}", (x + 42, y), 13, ui.TEXT_FAINT if past else ui.TEXT_DIM,
                     anchor="topright")
@@ -79,7 +81,7 @@ def draw_panel(screen, scene, events):
             if e.kind == "burn":
                 title = f"Burn {e.num}: {title}" if e.num else f"Burn: {title}"
             ui.text(screen, title, (line_x + 16, y), 14, col)
-            ui.text(screen, f"{when(e, now)}  ·  {e.note}", (line_x + 16, y + 18), 12,
+            ui.text(screen, f"{'engine on' if e in running else when(e, now)}  ·  {e.note}", (line_x + 16, y + 18), 12,
                     ui.TEXT_FAINT if past else ui.TEXT_DIM)
         y += 42
     return rect
