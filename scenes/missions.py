@@ -21,9 +21,9 @@ from units import AU, DAY, G, HOUR, MINUTE, R_EARTH, YEAR, fmt_duration_words, f
 SATURN_PASS = 3e8              # m from the centre, well outside the rings (they end at 1.4e8 m)
 PARKING_ALTITUDE = 400e3       # about where the International Space Station flies
 DRAG_DV = 0.05                 # m/s per pixel^2 when dragging a burn: gentle near the centre
-# How a trip by way of a giant planet is paced, so that zoom and time move together.
-WATCH = 6e10                   # m, start watching a giant planet this far out
-LEAVE_VIEW = 8e8               # m, show the whole trip when this far from Earth
+# How a trip is paced, so that zoom and time move together.
+WATCH = 1.25                   # spheres of influence, start watching a planet this far out
+LEAVE_VIEW = 8e8               # m, show the whole trip to another planet when this far from Earth
 ZOOM_PACE = 3.5                # doublings per second
 SPEED_UP = 3.0                 # time speed grows at most e^3 times per second
 FLOWN_GAP = DAY                # between points on the drawn line behind the probe
@@ -138,7 +138,8 @@ class MissionScene(SpaceScene):
         self._departing = False   # the camera follows the probe away from Earth
         self._was_burning = False
         self._near_target = False
-        self._closed_in = False
+        self._nearest = {}        # body: closest we have been to it, m
+        self._settled = False     # caught in orbit around the target
         self._swinging = False    # near the planet we swing past
         self._leaving_glide = None  # the camera move from the probe to the whole trip
         self._offered = set()     # moments when a correction has been suggested without asking
@@ -171,7 +172,7 @@ class MissionScene(SpaceScene):
         self.earth = next(b for b in bodies if b.name == "Earth")
         self.target = next((b for b in bodies if b.name == m["target"]), None)
         self.via = next((b for b in bodies if b.name == m.get("via")), None)
-        self.zoom_pace = ZOOM_PACE if self.via is not None else None
+        self.zoom_pace = ZOOM_PACE
         r = R_EARTH + PARKING_ALTITUDE
         v = circular_speed(G * self.earth.mass, r)
         self.probe = Probe(self.earth.pos + pygame.Vector2(r, 0), self.earth.vel + pygame.Vector2(0, -v),
@@ -280,11 +281,11 @@ class MissionScene(SpaceScene):
         if self._glide is None:
             self._zoom_goal, self._zoom_pivot = self._probe_zoom(), None
         burn = self.probe.burn
-        far = self._away(self.earth) > (10 * R_EARTH if self.via is None else LEAVE_VIEW)
+        far = self._away(self.earth) > self._leave_view()
         if self._departing and far and (burn is None or burn.t_start - self.sim.t > HOUR):
             self._departing = False
             self.set_view("TRIP")
-            self._leaving_glide = self._glide if self.via is not None else None
+            self._leaving_glide = self._glide
 
     def _tell(self, before):
         """Say what just happened on the way."""
@@ -294,7 +295,7 @@ class MissionScene(SpaceScene):
             if not before < e.t <= now:
                 continue
             if e.kind == "burn":
-                quick = self.via is not None and not burning  # over within one picture
+                quick = not burning  # over within one picture
                 self.say(f"{'Short burn done' if quick else 'Engine on'}: {e.title}.", 8.0)
             elif e.kind == "leave":
                 self.say(f"You have left {the(self.earth)}'s gravity. From here the Sun steers you.", 8.0)
@@ -304,7 +305,7 @@ class MissionScene(SpaceScene):
                 self.say("Halfway there. The engine is off and you are on course.", 8.0)
         if self._was_burning and not burning and self.result is None and coming is not None:
             self.say(f"Engine off, now you coast. Next: {coming.title[0].lower()}{coming.title[1:]}, "
-                     f"in {fmt_duration_words(coming.t - now)}." + ("" if self.via is not None else " Speed up time at the top."),
+                     f"in {fmt_duration_words(coming.t - now)}.",
                      12.0)
         self._was_burning = burning
 
@@ -322,20 +323,28 @@ class MissionScene(SpaceScene):
             follow = self.earth if self.target.name == "Moon" else self.planets[self.eph.soi.index(math.inf)]
             self.inspector.clear()  # the trip plan goes there
             radius = self.mission["trip"]
-        elif self.via is not None:
+        else:
             follow = self.via if which == "VIA" else self.target
             radius = self._planet_radius(follow)
-        else:
-            follow = self.target
-            radius = 1.2e7 if follow.name == "Moon" else 1.8e7 if self.stopping else 4e8
         zoom = self._probe_zoom() if radius is None else 0.45 * min(self.w, self.h) / radius
         self.glide_to(follow, zoom, seconds=1e-6 if jump else None)
         self.view = which
 
+    def _watch(self, body):
+        """Distance at which to start watching a body."""
+        return WATCH * self.eph.soi[self.planets.index(body)]
+
+    def _leave_view(self):
+        """Distance from Earth at which to show the whole trip."""
+        return 10 * R_EARTH if self.target is None or self.target.name == "Moon" else LEAVE_VIEW
+
     def _planet_radius(self, body):
-        """How much to show around a giant planet: the probe too, while it is passing."""
+        """How much to show around a planet: the probe too while it is passing, unless we plan a burn there."""
+        near = 1.5e9 if body is self.via else 9e8 if self.via is not None else (
+            1.2e7 if body.name == "Moon" else 1.8e7 if self.stopping else 1e8)
         away = self._away(body)
-        return max(1.5e9 if body is self.via else 9e8, 1.25 * away if away < 1.3 * WATCH else 0.0)
+        planning = self.node is not None and self.stopping
+        return max(near, 1.25 * away if away < 1.1 * self._watch(body) and not planning else 0.0)
 
     @property
     def overview(self):
@@ -365,8 +374,8 @@ class MissionScene(SpaceScene):
         """Near the target, keep drawing around it even when zoomed out: seen from Earth, an orbit
         around the moving Moon is a row of loops beside it."""
         b = self._primary() if self.flying else None
-        if b is not None and b is self.target and b is self.anchor:
-            half = 0.5 * min(self.w, self.h) / self._zoom_goal
+        if b is not None and b is self.target and b is self.anchor and self.stopping:
+            half = 0.5 * min(self.w, self.h) / self.zoom
             near = self._glide is not None or (b.pos - self._view_centre()).length() < half + self.soi[b]
             if near and half < 12 * self.soi[b]:
                 return b
@@ -384,7 +393,7 @@ class MissionScene(SpaceScene):
     def _mix(self, frame):
         """(frame body before, share of the new one) while the change is going on, else None."""
         f = self._frames
-        if self.via is None or f is None or f[0] != frame or f[2] >= 1.0:
+        if f is None or f[0] != frame or f[2] >= 1.0:
             return None
         return f[1], f[2] * f[2] * (3 - 2 * f[2])
 
@@ -428,7 +437,7 @@ class MissionScene(SpaceScene):
     def warp(self):
         """Chosen speed, held back near burns and arrivals so they aren't over in a blink."""
         w = self._held_warp()
-        return w if self.via is None else min(w, self._calm_warp)
+        return min(w, self._calm_warp)
 
     def _calm_time(self, dt):
         """Let time gather speed instead of jumping. Slowing down is already smooth."""
@@ -445,32 +454,31 @@ class MissionScene(SpaceScene):
             left = burn.t_start - self.sim.t
             cap = max(10.0, 1.5 * left) if left > 0 else max(1.0, burn.duration / 5.0)
             reason = "Slowing down for the burn"
-            if self.via is not None and burn.duration < 10:
+            if burn.duration < 10 and self._primary().is_star:
                 cap = max(2 * HOUR, 3 * left)  # over in a moment: no need to stand still for it
-            elif self.via is not None and self._glide is not None and left > 0:
+            elif self._glide is not None and left > 0:
                 cap = min(cap, max(1.0, left / (1.5 + self._glide[1] * (1 - self._glide[0]))))  # camera first
-        elif self.via is not None and self.node is not None and self.plan.burns[0] is not None:
+        elif self.node is not None and self.plan.burns[0] is not None:
             cap = max(MINUTE, 3 * (self.plan.burns[0].t_start - self.sim.t))  # don't rush past a planned burn
             reason = "Slowing down: a planned burn is near"
-        if self.via is not None:
-            # A giant planet's gravity reaches so far that crossing it takes months. Slow down smoothly
-            # by how long it takes to cover the distance left, both on the way in and out.
+        if self.target is not None:
+            # A planet's gravity reaches far, and the pass itself is quick. Slow down smoothly by how
+            # long it takes to cover the distance left, both on the way in and out.
             for b in (self.earth, self.via, self.target):
+                if b is None:
+                    continue
+                if self._primary() is b:
+                    i = self.planets.index(b)
+                    ra = self.eph.elements(self.sim.state(), i)["ra"]
+                    if ra is not None and ra < (0.2 if b is self.earth else 0.6) * self.eph.soi[i]:
+                        continue  # in orbit, not passing
                 rel, vel = self.probe.pos - b.pos, self.probe.vel - b.vel
-                if b is self.earth and self._primary() is b and self.eph.elements(
-                        self.sim.state(), self.planets.index(b))["ra"] is not None:
-                    continue  # still in orbit
                 share = 0.5 if b is not self.earth and rel.dot(vel) < 0 else 1.0
-                pace = max(10 * MINUTE, share * rel.length() / max(1.0, vel.length()))
+                pace = max(MINUTE, share * rel.length() / max(1.0, vel.length()))
                 if pace < cap:
                     cap = pace
-                    reason = (f"Slowing down: {'leaving' if b is self.earth else 'passing'} {the(b)}"
-                              if rel.length() < WATCH else None)
-        elif burn is None:
-            arrival = self.path.arrival(self.sim.t)
-            if arrival is not None:
-                cap = max(600.0, 1.2 * (arrival - self.sim.t))
-                reason = f"Slowing down: arriving at {the(self.target)}"
+                    reason = (f"Slowing down: {'leaving' if b is self.earth else 'close to'} {the(b)}"
+                              if rel.length() < self._watch(b) else None)
         if cap < w:
             self._slowed = reason
             return cap
@@ -484,7 +492,7 @@ class MissionScene(SpaceScene):
         if w < 1.5:
             return "Real time"
         unit = next(u for u in (DAY, HOUR, MINUTE, 1) if w >= u)
-        if self.via is not None and w >= 10 * unit:
+        if w >= 10 * unit:
             unit *= 10  # it changes all the time: keep the numbers calm
         return f"1 second = {fmt_duration_words(round(w / unit) * unit)}"
 
@@ -526,19 +534,20 @@ class MissionScene(SpaceScene):
         self.ordered = self.plan.nodes
         self._clear_plan()
         self._update_trip()
-        if self.via is not None and self._primary() is not self.earth:
-            self.set_view("TRIP")  # a small correction far out: nothing to see up close
-        elif self.target is not None and self._primary() is not self.target:
-            self.set_view("PROBE")  # this is where things happen now
-            self._departing = self._primary() is self.earth
-        wait = max(0.0, self.probe.burn.t_start - self.sim.t)
-        if self.via is not None:
+        first = self._primary() is self.earth
+        if self.target is not None:
+            if self._near_target:
+                self.set_view("TARGET")
+            elif not first or self._away(self.earth) > self._leave_view():
+                self.set_view("TRIP")  # a small correction far out: nothing to see up close
+            else:
+                self.set_view("PROBE")  # this is where things happen now
+                self._departing = True
             if self._auto_speed is None and self.speed_index == [s for s, _ in SPEEDS].index(self.default_speed):
-                self._pick_speed(YEAR / 12)
-            self._calm_warp = 1.0
-            self.say("Off we go. Time speeds up by itself after the burn, and the buttons at the top change it.", 7.0)
-        else:
-            self.say(f"Engine starts in {fmt_duration_words(wait)}. Move the camera whenever you like.", 8.0)
+                self._pick_speed(DAY if self.target.name == "Moon" else YEAR / 12)
+        self._calm_warp = 1.0
+        self.say("Burn ordered. The countdown is at the bottom." if self.target is None or not first or self._near_target else
+                 "Off we go. Time speeds up by itself after the burn, and the buttons at the top change it.", 7.0)
         self.paused = False
 
     def _pick_speed(self, speed):
@@ -786,18 +795,20 @@ class MissionScene(SpaceScene):
                 self.message = None
 
         before = self.sim.t
-        if self.via is not None and self._search_job is not None:
+        if self._search_job is not None:
             self.paused = True  # the answer is for this moment, so time waits for it
-        if self.via is not None and self.flying:
+        if self.flying:
             if self.paused:
                 self._calm_warp = 1.0
             else:
                 self._calm_time(min(dt, 1 / 30))
         super().update(dt)
-        if self.via is not None:
-            self._blend_frames(dt)
-            if self.flying:
-                self._record_flown(before)
+        self._blend_frames(dt)
+        if self.flying:
+            self._record_flown(before)
+            for b in (self.via, self.target):
+                if b is not None:
+                    self._nearest[b] = min(self._away(b), self._nearest.get(b, math.inf))
 
         if not self.flying:
             if self.result != "LOST":
@@ -820,22 +831,9 @@ class MissionScene(SpaceScene):
 
         if self.via is not None:
             self._follow_swing()
-            self._guard_course()
-        elif self.target is not None and self._primary() is self.target and not self._near_target:
-            self._near_target = True
-            self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600 if self.target.name == "Moon" else HOUR))
-            self.set_view("TARGET")
-            if self.stopping and burn is None and self.node is None:
-                # Easy to sail straight past: stop the clock and show the burn that's needed.
-                self.suggest()
-            else:
-                self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
-
-        if (self._near_target and not self._closed_in and not self.stopping
-                and (self.probe.pos - self.target.pos).length() < 1.2e8):
-            self._closed_in = True
-            if self.follow_target is self.target:
-                self.glide_to(self.target, 0.45 * min(self.w, self.h) / 1e8)  # see the planet as we pass
+        if self.target is not None:
+            self._follow_arrival()
+        self._guard_course()
 
         if self.node is not None and not self.paused and self.plan.burns[0] and self.plan.burns[0].t_start < self.sim.t:
             many = len(self.plan) > 1
@@ -843,6 +841,8 @@ class MissionScene(SpaceScene):
             if "again" not in self._offered:
                 self._offered.add("again")
                 self._offered.discard("before")  # offer a new one, but only once: don't nag
+                if self._near_target and self.stopping:
+                    self.suggest()
             self.say("The first burn was missed, so the plan was removed." if many
                      else "The planned burn was missed, so it was removed.")
 
@@ -854,7 +854,7 @@ class MissionScene(SpaceScene):
     def _follow_swing(self):
         """Show each planet as we pass it, and the whole trip in between."""
         rel, vel = self.probe.pos - self.via.pos, self.probe.vel - self.via.vel
-        near = rel.length() < WATCH
+        near = rel.length() < self._watch(self.via)
         if near and not self._swinging and not self._swung:
             self._swinging = True
             self.set_view("VIA")  # the high point of the trip: show it once, whatever the camera was doing
@@ -867,16 +867,39 @@ class MissionScene(SpaceScene):
                 self.set_view("TRIP")
             if self._auto_speed == self.speed_index:
                 self._pick_speed(YEAR / 4)  # the longest stretch, with nothing to do
-        if not self._near_target and self._away(self.target) < WATCH:
+
+    def _follow_arrival(self):
+        """Show the target as we come close, and the whole trip again after we have flown past."""
+        b = self.target
+        away = self._away(b)
+        if not self._near_target and away < self._watch(b):
             self._near_target = True
             self.set_view("TARGET")
-            self.say(f"Getting close to {the(self.target)}.", 8.0)
-        for view, body in (("VIA", self.via), ("TARGET", self.target)):
+            if self.stopping and self.probe.burn is None and self.node is None:
+                # Easy to sail straight past: stop the clock and show the burn that's needed.
+                self.suggest()
+            else:
+                self.say(f"Getting close to {the(b)}.", 8.0)
+        elif self._near_target and self.view == "TARGET" and self.node is None and away > 1.05 * self._watch(b):
+            self.set_view("TRIP")
+        if self._near_target and not self._settled and self._primary() is b and not self.probe.burning:
+            i = self.planets.index(b)
+            ra = self.eph.elements(self.sim.state(), i)["ra"]
+            if ra is not None and ra < 0.6 * self.eph.soi[i]:
+                self._settled = True  # an orbit takes hours: a trip's time speed would make it a blur
+                self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600))
+
+        for view, body in (("VIA", self.via), ("TARGET", b)):
             if self.view == view:
                 # Zoom in as the probe comes closer and out as it leaves, so both stay in the picture.
-                self._zoom_goal, self._zoom_pivot = 0.45 * min(self.w, self.h) / self._planet_radius(body), None
-                if self._glide is not None:
-                    self._glide[4] = self._zoom_goal  # the probe moves on while the camera is on its way
+                goal = 0.45 * min(self.w, self.h) / self._planet_radius(body)
+                heading_for = self.zoom if self._glide is None else self._glide[4]
+                if self._glide is not None and abs(math.log(goal / heading_for)) <= 1.0:
+                    self._zoom_goal = self._glide[4] = goal  # the probe moves on while the camera is on its way
+                elif abs(math.log(goal / heading_for)) > 1.0:
+                    self.set_view(view)  # a big change, such as a burn removed from the plan: go there calmly
+                else:
+                    self._zoom_goal, self._zoom_pivot = goal, None
 
     def _guard_course(self):
         """Time runs fast on this trip, so stop and say so when something is about to go wrong."""
@@ -893,30 +916,39 @@ class MissionScene(SpaceScene):
                 self.paused = True
                 self.say("This burn is only planned. Press Do this burn to fly it, or Remove to skip it.", 14.0)
             return
-        if self._away(self.earth) < LEAVE_VIEW or self.path.closest(now)[0] <= FLYBY:
+        if self.target is None or self._settled:
+            return
+        near, meet = self.path.closest(now)
+        limit = 0.5 * self.eph.soi[self.target_index] if self.stopping else FLYBY
+        name = the(self.target)
+
+        if self.stopping and self._near_target and self._primary() is not self.target and meet <= now + 1:
+            # Out on the other side without having braked.
+            self._lose(f"You flew past {name} without stopping, so it couldn't catch you.")
+            return
+        if self._away(self.earth) < self._leave_view() or near <= limit:
+            return
+        if self.via is not None and not self._swung:
+            _, t = self.path.closest(now, self.via_index)
+            if t <= now + 1 and self._away(self.via) > SWING:
+                self._lose(f"You missed {the(self.via)} by {km(self._nearest[self.via])}. It can't throw you on.")
+                return
+        elif meet <= now + 1 and self._primary().is_star and (self.via is None or "after" in self._offered):
+            self._lose(f"You missed {name} by {km(self._nearest[self.target])}. The goal is {km(limit)}.")
             return
 
-        for body, i in ((self.via, self.via_index), (self.target, self.target_index)):
-            if body is self.via and self._swung:
-                continue
-            d, t = self.path.closest(now, i)
-            if t <= now + 1 and self._away(body) > SWING * (body is self.via) and (
-                    body is self.via or "after" in self._offered):
-                self.result = "LOST"
-                self.result_text = f"You missed {the(body)} by {km(d)}. " + (
-                    f"The goal is {km(FLYBY)}." if body is self.target else "It can't throw you on.")
-                return
-            break
-
-        # Correcting is cheapest early, so offer it as soon as we are on our way, and once more after the swing.
+        # Correcting is cheapest early, so offer it as soon as we are on our way, and once more after a swing.
         moment = "before"
         if self._swung:
             if self._away(self.via) < 3e9:
                 return
             moment = "after"
-        if moment not in self._offered and self._can_plan():
+        if moment not in self._offered and self._can_plan() and not self._primary() is self.earth:
             self._offered.add(moment)
             self.suggest()
+
+    def _lose(self, why):
+        self.result, self.result_text = "LOST", why
 
     def _record_flown(self, before):
         """Remember the way we came. Ordinary trails start over at each planet."""
@@ -944,7 +976,7 @@ class MissionScene(SpaceScene):
         speed = self.speed_index
         camera = (self.view, self.anchor, self._anchor_pos, self.follow_target, self._glide, self._zoom_goal)
         out = super().handle_event(event)
-        if (self.via is not None and camera[0] is not None and event.type == pygame.MOUSEBUTTONDOWN
+        if (camera[0] is not None and event.type == pygame.MOUSEBUTTONDOWN
                 and self.view is None and self.follow_target is self.probe):
             # Clicking the probe shows its panel. The view already follows it, so leave the camera be.
             self.view, self.anchor, self._anchor_pos, self.follow_target, self._glide, self._zoom_goal = camera
@@ -1123,7 +1155,7 @@ class MissionScene(SpaceScene):
             draw_polyline(screen, (105, 116, 128), pts, 1)
 
     def _trail_visible(self, body):
-        if self.via is not None and body is self.probe and self.eph.soi[self._frame()] == math.inf:
+        if body is self.probe and self.eph.soi[self._frame()] == math.inf:
             return False  # _draw_flown draws all of it
         return self.show_trails and body.trail_ref is self.planets[self._frame()]
 
@@ -1214,8 +1246,7 @@ class MissionScene(SpaceScene):
         self._drawn = []
         if self.overview:
             draw_orbits(screen, self, frame)
-        if self.via is not None:
-            self._draw_flown(screen, frame)
+        self._draw_flown(screen, frame)
         has_target = self.target is not None
         self._draw_path(screen, self.path, frame, tuple(c // 2 for c in PATH_COLOR) if planning else PATH_COLOR,
                         name_target=has_target and self.plan.whole is None)
@@ -1446,7 +1477,7 @@ class MissionScene(SpaceScene):
         self._draw_instruments(screen)
         if self.probe.burn is not None:
             self._draw_countdown(screen, self.probe.burn)
-        elif self._can_plan() and (self.via is None or self.result is None and self.path.closest(self.sim.t)[0] > FLYBY):
+        elif self._can_plan() and (self.target is None or self.result is None and self.path.closest(self.sim.t)[0] > FLYBY):
             ui.text(screen, "Click your blue path to plan a burn, or press Suggest a burn", (self.w // 2, self.h - 108), 14,
                     ui.TEXT_DIM, anchor="midbottom")
 
