@@ -31,6 +31,19 @@ PLANETS = [
     ("Pluto", 39.48211675, 0.24882730, 238.92903833, 224.06891629, 1.303e22, 1.1883e6, (210, 210, 210), 2),
 ]
 
+# How the elements change per century, from the same table: a [AU], e, L [deg], perihelion [deg]
+RATES = {
+    "Mercury": (0.00000037, 0.00001906, 149472.67411175, 0.16047689),
+    "Venus": (0.00000390, -0.00004107, 58517.81538729, 0.00268329),
+    "Earth": (0.00000562, -0.00004392, 35999.37244981, 0.32327364),
+    "Mars": (0.00001847, 0.00007882, 19140.30268499, 0.44441088),
+    "Jupiter": (-0.00011607, -0.00013253, 3034.74612775, 0.21252668),
+    "Saturn": (-0.00125060, -0.00050991, 1222.49362201, -0.41897216),
+    "Uranus": (-0.00196176, -0.00004397, 428.48202785, 0.40805281),
+    "Neptune": (0.00026291, 0.00005105, 218.45945325, -0.32241464),
+    "Pluto": (-0.00031596, 0.00005170, 145.20780515, -0.04062942),
+}
+
 MOON_MASS = 7.342e22
 MOON_RADIUS = 1.7374e6
 MOON_DISTANCE = 3.844e8  # mean Earth-Moon distance, m
@@ -58,11 +71,15 @@ def kepler_state(a, e, mean_lon_deg, peri_lon_deg, mu):
     return pos, vel
 
 
-def create_solar_system():
+def create_solar_system(day=0.0):
+    """The planets where they really were, `day` days after J2000 (negative is before)."""
+    century = day / 36525.0
     sun = Body((0, 0), (0, 0), mass=M_SUN, radius=R_SUN, color=(250, 220, 120), is_star=True, name="Sun", min_px=10)
     bodies = [sun]
 
     for name, a, e, L, peri, mass, radius, color, min_px in PLANETS:
+        da, de, dL, dperi = RATES[name]
+        a, e, L, peri = a + da * century, e + de * century, L + dL * century, peri + dperi * century
         mu = G * (M_SUN + mass)
         pos, vel = kepler_state(a * AU, e, L, peri, mu)
         # Screen y points down; flip so orbits run counter-clockwise as seen from ecliptic north.

@@ -20,8 +20,8 @@ ANGLES = 16
 def draw_orbits(screen, scene, frame):
     """Faint orbits of the body we leave and the one we aim for."""
     centre = scene.planets[frame]
-    for b in (scene.earth, scene.target):
-        if b is centre or scene.primaries.get(b) is not centre:
+    for b in (scene.earth, scene.via, scene.target):
+        if b is None or b is centre or scene.primaries.get(b) is not centre:
             continue
         pts = conic_points(body_elements(b, centre), centre.pos)
         draw_polyline(screen, ORBIT, [tuple(world_to_screen(pygame.Vector2(p), scene.camera_offset, scene.zoom))
@@ -72,7 +72,7 @@ def draw_panel(screen, scene, events):
                     (line_x + 16, y + 18), 12, ui.TEXT_DIM)
         else:
             past = t <= now and e not in running
-            col = ui.TEXT_FAINT if past else {"burn": BURN, "goal": ui.GOOD, "warn": ui.WARN}.get(e.kind, ui.TEXT)
+            col = ui.TEXT_FAINT if past else {"burn": BURN, "swing": HERE, "goal": ui.GOOD, "warn": ui.WARN}.get(e.kind, ui.TEXT)
             ui.text(screen, f"{share(events, t):.0%}", (x + 42, y), 13, ui.TEXT_FAINT if past else ui.TEXT_DIM,
                     anchor="topright")
             pygame.draw.circle(screen, (13, 17, 19), dot, 5)

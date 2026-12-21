@@ -135,7 +135,7 @@ class Path:
         self.impact = None         # index of the body it hits
         self.span = 0.0            # how far ahead it looks
         self._rel = {}
-        self._closest = None
+        self._closest = {}         # body: (end of the path then, answer)
 
     def add(self, s):
         self.states.append(s)
@@ -188,40 +188,47 @@ class Path:
             for pts in self._rel.values():
                 del pts[:n]
 
-    def closest(self, now=None):
-        """(distance from the target's centre, time) of the closest point after `now`."""
-        if self.target is None:
+    def distances(self, i):
+        """Distance to body i at each state."""
+        return self.dists if i == self.target else [math.hypot(x, y) for x, y in self.relative_points(i)]
+
+    def closest(self, now=None, i=None):
+        """(distance from the centre, time) of the closest point to the target, or body i, after `now`."""
+        i = self.target if i is None else i
+        if i is None:
             return None
         now = self.times[0] if now is None else now
-        c = self._closest
+        c = self._closest.get(i)
         if c is not None and c[0] == self.times[-1] and c[1][1] > now:
             return c[1]
+        dists = self.distances(i)
         k0 = self.index(now)
-        k = min(range(k0, len(self.dists)), key=self.dists.__getitem__)
-        s, best = self.states[k], self.dists[k]
+        k = min(range(k0, len(dists)), key=dists.__getitem__)
+        s, best = self.states[k], dists[k]
         when = s[0]
-        rel, vel = self.eph.relative(s, self.target)
-        if vel.length_squared() > 0 and k0 < k < len(self.dists) - 1:
+        rel, vel = self.eph.relative(s, i)
+        if vel.length_squared() > 0 and k0 < k < len(dists) - 1:
             # Between two steps: fly straight for a moment to find the closest point.
             u = -rel.dot(vel) / vel.length_squared()
             u = max(self.times[k - 1] - when, min(self.times[k + 1] - when, u))
             best, when = (rel + vel * u).length(), when + u
-            if self.dists[k] < self.eph.soi[self.target]:
-                best = self.eph.elements(s, self.target)["rp"]
-        elif self.impact == self.target and k == len(self.dists) - 1:
-            best = self.eph.elements(s, self.target)["rp"]
-        self._closest = (self.times[-1], (best, when))
+            if dists[k] < self.eph.soi[i]:
+                best = self.eph.elements(s, i)["rp"]
+        elif self.impact == i and k == len(dists) - 1:
+            best = self.eph.elements(s, i)["rp"]
+        self._closest[i] = (self.times[-1], (best, when))
         return best, when
 
-    def arrival(self, now):
-        """Time when it next enters the target's sphere of influence, or None."""
-        if self.target is None:
+    def arrival(self, now, i=None):
+        """Time when it next enters the sphere of influence of the target, or body i, or None."""
+        i = self.target if i is None else i
+        if i is None:
             return None
-        soi = self.eph.soi[self.target]
+        soi, dists = self.eph.soi[i], self.distances(i)
         k0 = self.index(now)
-        if self.dists[k0] < soi:
+        if dists[k0] < soi:
             return None
-        return next((self.times[k] for k in range(k0, len(self.dists)) if self.dists[k] < soi), None)
+        return next((self.times[k] for k in range(k0, len(dists)) if dists[k] < soi), None)
 
     def captured_at(self, now):
         """When a path that ends in orbit around the target first passes closest to it, else None."""

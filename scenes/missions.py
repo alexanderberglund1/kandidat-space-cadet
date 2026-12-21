@@ -12,11 +12,13 @@ from plan import MIN_DV, Plan
 from predict import Ephemeris, Node, node_axes, node_burn, suggest_correction, suggest_transfer
 from scenes.demo import DemoScene, create_solar_system
 from scenes.space_scene import BASE_HELP, SPEEDS, SpaceScene
+from slingshot import suggest_aim, suggest_departure, suggest_swing
 from scenes.trip_view import Callouts, draw_orbits, draw_panel
 from spacecraft import Probe
-from trip import trip_events
+from trip import FLYBY, SWING, trip_events
 from units import AU, DAY, G, HOUR, MINUTE, R_EARTH, fmt_duration_words, fmt_kmh, fmt_speed, km, the
 
+SATURN_PASS = 3e8              # m from the centre, well outside the rings (they end at 1.4e8 m)
 PARKING_ALTITUDE = 400e3       # about where the International Space Station flies
 DRAG_DV = 0.05                 # m/s per pixel^2 when dragging a burn: gentle near the centre
 PATH_COLOR = (120, 170, 255)
@@ -55,6 +57,17 @@ MISSIONS = [
         # Leaving Earth and stopping at Mars takes about 6.5 km/s, twice the fly-by.
         "probe": {"fuel": 5500.0, "thrust": 45e3},
     },
+    {
+        "key": "slingshot", "name": "Swing to Saturn", "tag": "Like Voyager 1, 1977",
+        "brief": ["Steal some speed from Jupiter", "and let it throw you on to", "Saturn, almost for free."],
+        "outline": ["Speed up to leave Earth", "Coast to Jupiter and correct your aim",
+                    "Jupiter bends your path and speeds you up", "Fly past Saturn without stopping"],
+        "steps": ["Set a course for Jupiter", "Swing past Jupiter", "Fly past Saturn, within 500 000 km"],
+        # 5 September 1977, the day NASA launched Voyager 1. Jupiter and Saturn line up like this
+        # about every 20 years.
+        "target": "Saturn", "via": "Jupiter", "start_day": -8152.96, "trip": 11 * AU, "horizon": 1500 * DAY,
+        "probe": {"fuel": 5000.0, "thrust": 45e3},
+    },
 ]
 
 MISSION_HELP = [("Flying", [
@@ -84,6 +97,7 @@ class MissionScene(SpaceScene):
         self.index = 0
         self.probe = None
         self.target = None
+        self.via = None           # planet to swing past on the way to the target
         self._slowed = None
         self._resume_after = False
 
@@ -118,6 +132,8 @@ class MissionScene(SpaceScene):
         self._was_burning = False
         self._near_target = False
         self._closed_in = False
+        self._swinging = False    # near the planet we swing past
+        self._swung = False       # past the closest point to it
         self.done_steps = 0
         self.result = None        # None, "WON" or "LOST"
         self.result_text = ""
@@ -127,9 +143,10 @@ class MissionScene(SpaceScene):
     def start(self, index):
         self.index = index
         self.mission = m = MISSIONS[index]
-        bodies = create_solar_system()
         t0 = m["start_day"] * DAY
-        if t0:
+        # Before 2000 the planets are placed for the launch day itself.
+        bodies = create_solar_system(min(0.0, m["start_day"]))
+        if t0 > 0:
             # Let gravity carry the planets to the launch date.
             eph = Ephemeris(bodies, 0.0)
             for i, b in enumerate(bodies):
@@ -139,6 +156,7 @@ class MissionScene(SpaceScene):
 
         self.earth = next(b for b in bodies if b.name == "Earth")
         self.target = next((b for b in bodies if b.name == m["target"]), None)
+        self.via = next((b for b in bodies if b.name == m.get("via")), None)
         r = R_EARTH + PARKING_ALTITUDE
         v = circular_speed(G * self.earth.mass, r)
         self.probe = Probe(self.earth.pos + pygame.Vector2(r, 0), self.earth.vel + pygame.Vector2(0, -v),
@@ -155,6 +173,8 @@ class MissionScene(SpaceScene):
         self.choosing = False
         self.view_buttons = {"PROBE": ui.Button("Probe", size=12), "ORBIT": ui.Button("My orbit", size=12)}
         if self.target is not None:
+            if self.via is not None:
+                self.view_buttons["VIA"] = ui.Button(self.via.name, size=12)
             self.view_buttons["TARGET"] = ui.Button(self.target.name, size=12)
             self.view_buttons["TRIP"] = ui.Button("Whole trip", size=12)
         self.set_view("ORBIT", jump=True)
@@ -194,6 +214,14 @@ class MissionScene(SpaceScene):
     @property
     def target_index(self):
         return self.planets.index(self.target) if self.target is not None else None
+
+    @property
+    def via_index(self):
+        return self.planets.index(self.via) if self.via is not None else None
+
+    def _away(self, body):
+        """Distance from the probe to the centre of a body."""
+        return (self.probe.pos - body.pos).length()
 
     @property
     def stopping(self):
@@ -248,6 +276,8 @@ class MissionScene(SpaceScene):
                 self.say(f"Engine on: {e.title}.", 8.0)
             elif e.kind == "leave":
                 self.say(f"You have left {the(self.earth)}'s gravity. From here the Sun steers you.", 8.0)
+            elif e.kind == "swing":
+                self.say(f"Closest to {the(self.via)} now: {e.note}. Its gravity does the work, your engine is off.", 14.0)
             elif e.kind == "half":
                 self.say("Halfway there. The engine is off and you are on course.", 8.0)
         if self._was_burning and not burning and self.result is None and coming is not None:
@@ -269,6 +299,10 @@ class MissionScene(SpaceScene):
             follow = self.earth if self.target.name == "Moon" else self.planets[self.eph.soi.index(math.inf)]
             self.inspector.clear()  # the trip plan goes there
             radius = self.mission["trip"]
+        elif which == "VIA":
+            follow, radius = self.via, 4e9
+        elif self.via is not None:
+            follow, radius = self.target, 1.5e9
         else:
             follow = self.target
             radius = 1.2e7 if follow.name == "Moon" else 1.8e7 if self.stopping else 4e8
@@ -285,7 +319,7 @@ class MissionScene(SpaceScene):
     def _update_trip(self):
         """Work out again what happens on the path we are flying."""
         self.trip = trip_events(self.path, self.probe.burns, self.ordered[len(self.ordered) - len(self.probe.burns):],
-                                self.planets.index(self.earth), self.stopping, self.sim.t, self.trip)
+                                self.planets.index(self.earth), self.stopping, self.sim.t, self.trip, self.via_index)
 
     def _events(self):
         """(path, what happens on it) as planned, or as flown if nothing is being planned."""
@@ -297,7 +331,7 @@ class MissionScene(SpaceScene):
             path = self.path.joined(whole, whole.times[0])
             self._plan_trip = (whole, path, trip_events(path, self.plan.burns[:n], self.plan.nodes[:n],
                                                         self.planets.index(self.earth), self.stopping,
-                                                        self.sim.t, self.trip))
+                                                        self.sim.t, self.trip, self.via_index))
         return self._plan_trip[1:]
 
     def _frame_body(self):
@@ -355,7 +389,14 @@ class MissionScene(SpaceScene):
             left = burn.t_start - self.sim.t
             cap = max(10.0, 1.5 * left) if left > 0 else max(1.0, burn.duration / 5.0)
             reason = "Slowing down for the burn"
-        else:
+        if self.via is not None:
+            # A giant planet's gravity reaches so far that crossing it takes months. Slow down smoothly
+            # by how long it takes to cover the distance left, both on the way in and out.
+            for b in (self.via, self.target):
+                pace = max(HOUR, 0.5 * self._away(b) / max(1.0, (self.probe.vel - b.vel).length()))
+                if pace < cap:
+                    cap, reason = pace, f"Slowing down: passing {the(b)}"
+        elif burn is None:
             arrival = self.path.arrival(self.sim.t)
             if arrival is not None:
                 cap = max(600.0, 1.2 * (arrival - self.sim.t))
@@ -492,13 +533,14 @@ class MissionScene(SpaceScene):
         target = self.target
 
         if not self.stopping and self.target is not None and self.result == "WON":
-            return None, "You have flown past Mars, so this mission is done. It doesn't stop there.", None
+            return None, f"You have flown past {the(target)}, so this mission is done. It doesn't stop there.", None
 
         pass_d, pass_t = path.closest()
         safe = pass_d > target.radius * 1.02
-        if (here is target and safe) or (pass_t > now and safe and pass_d < 0.5 * eph.soi[ti]):
+        close = min(0.5 * eph.soi[ti], 0.9 * FLYBY)
+        if (here is target and safe and self.via is None) or (pass_t > now and safe and pass_d < close):
             if not self.stopping:
-                return None, (f"{'This plan is' if planned else 'You are'} on course. This mission flies past Mars "
+                return None, (f"{'This plan is' if planned else 'You are'} on course. This mission flies past {the(target)} "
                               "without stopping, so no braking burn is needed."), "TRIP"
             el = eph.elements(path.states[0], ti) if here is target else None
             if el is not None and el["ra"] is not None and el["ra"] < 0.6 * eph.soi[ti]:
@@ -522,6 +564,9 @@ class MissionScene(SpaceScene):
                 return node, f"You are past the closest point. Brake as soon as you can, before {the(target)} lets go.", "TARGET"
             return node, f"Brake here, at the closest point, and {the(target)}'s gravity catches you.", "TARGET"
 
+        if self.via is not None:
+            return (yield from self._suggest_swing(probe, path, now, el, planned, start_over))
+
         aim, tol = (target.radius + 2e6, 1e6) if self.stopping else (4e7, 2e7)
         if here is self.earth and el["period"] and el["period"] < DAY:
             found = yield from suggest_transfer(probe, path, ti, aim, tol)
@@ -533,6 +578,34 @@ class MissionScene(SpaceScene):
         if found is None or found[1] > 0.5 * eph.soi[ti]:
             return None, f"{target.name} is out of reach with the fuel left. {start_over}", None
         return found[0], why, "TARGET" if here is target else "TRIP"
+
+    def _suggest_swing(self, probe, path, now, el, planned, start_over):
+        """The next burn of a trip by way of another planet."""
+        eph, vi, ti = path.eph, self.via_index, self.target_index
+        via, target = the(self.via), the(self.target)
+        here = self.planets[eph.primary(*path.states[0][:3])]
+        if here is self.earth and el["period"] and el["period"] < DAY:
+            found = yield from suggest_departure(probe, path, vi, ti)
+            if found is None or found[1] > SWING:
+                return None, f"{via} can't throw you to {target} from here with this much fuel. {start_over}", None
+            return found[0], f"This takes you to {via} just as it is in the right place to throw you on to {target}.", "TRIP"
+
+        d, t = path.closest(i=vi)
+        if d < eph.soi[vi] and t > now + HOUR:
+            lead = min(max(0.5 * (t - now), HOUR), 0.9 * (t - now))
+            found = yield from suggest_swing(probe, path, vi, ti, SATURN_PASS, lead)
+            why = f"{{}} here moves where you pass {via}, and that decides where it throws you."
+        elif self._swung or here is self.via or (d < SWING and t <= now + HOUR):
+            found = yield from suggest_aim(probe, path, ti, SATURN_PASS, 6 * HOUR)
+            why = f"{{}} now corrects your course for {target}. Before {via} it would have cost much less."
+        else:
+            return None, f"You are not on course for {via}. {start_over}", None
+        if found is None or found[1] > 0.3 * FLYBY:
+            return None, f"{target} is out of reach from here. {start_over}", None
+        if node_burn(probe, path, found[0]).fuel >= probe.fuel:
+            return None, f"Not enough fuel left to reach {target}. {start_over}", None
+        push = "A tiny push" if found[0].dv < 20 else f"A push of {found[0].dv:,.0f} m/s".replace(",", " ")
+        return found[0], why.format(push), "TRIP"
 
     def _round_orbit(self, path, t, i):
         """Burn at time t that turns the path into a circle around body i."""
@@ -592,6 +665,9 @@ class MissionScene(SpaceScene):
         if key == "raise":
             return primary is self.earth and bound and (el["ra"] if k == 0 else el["rp"]) >= R_EARTH + 2e6
 
+        if self.via is not None and k < 2:
+            return self._swung or (k == 0 and (self._away(self.via) < SWING
+                                               or self.path.closest(self.sim.t, self.via_index)[0] < SWING))
         if k == 0:
             limit = 0.5 * self.eph.soi[self.target_index] if self.stopping else 5e8
             near = self.path.closest(self.sim.t)
@@ -648,7 +724,9 @@ class MissionScene(SpaceScene):
             if v.length_squared():
                 self.probe.heading = v.normalize()
 
-        if self.target is not None and self._primary() is self.target and not self._near_target:
+        if self.via is not None:
+            self._follow_swing()
+        elif self.target is not None and self._primary() is self.target and not self._near_target:
             self._near_target = True
             self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600 if self.target.name == "Moon" else HOUR))
             self.set_view("TARGET")
@@ -674,6 +752,25 @@ class MissionScene(SpaceScene):
         self._check_progress()
         self._tell(before)
         self._follow_probe()
+
+    def _follow_swing(self):
+        """Show each planet as we pass it, and the whole trip in between."""
+        rel, vel = self.probe.pos - self.via.pos, self.probe.vel - self.via.vel
+        near = rel.length() < 1.2 * SWING
+        if near and not self._swinging and not self._swung:
+            self._swinging = True
+            self.set_view("VIA")
+            self.say(f"{self.via.name} is pulling you in. Watch your path bend.", 8.0)
+        if self._swinging and rel.length() < SWING and rel.dot(vel) >= 0:
+            self._swung = True
+        if self._swinging and not near:
+            self._swinging = False
+            if self.view == "VIA":
+                self.set_view("TRIP")
+        if not self._near_target and self._away(self.target) < 1.2 * SWING:
+            self._near_target = True
+            self.set_view("TARGET")
+            self.say(f"You have arrived at {the(self.target)}. Time slowed down.", 8.0)
 
     # -- input ---------------------------------------------------------------------
     def handle_event(self, event):
@@ -881,6 +978,16 @@ class MissionScene(SpaceScene):
                 for s in (-1, 1):
                     pygame.draw.line(screen, ui.BAD, p + (-7, -7 * s), p + (7, 7 * s), 3)
 
+        if self.via is not None and name_target and self.via_index != frame and not self.overview:
+            d, t = path.closest(self.sim.t, self.via_index)
+            if d < SWING and t > self.sim.t + 1:
+                x, y, _, _ = path.eph.state(self.via_index, t)
+                p = self._to_screen(path, (t, x, y), frame)
+                if near_screen(p):
+                    r = max(7, int(min(self.via.screen_radius(z), 3000)))
+                    pygame.draw.circle(screen, color, p, r, 1)
+                    ui.text(screen, f"{self.via.name} when you get there", (p.x + r + 8, p.y), 12, color, anchor="midleft")
+
         # Where the target will be when we pass it.
         i = self.target_index
         if name_target and i != frame and near is not None and near[0] < 3 * self.eph.soi[i]:
@@ -1017,6 +1124,10 @@ class MissionScene(SpaceScene):
                 p = self._spot(shown, e.t)
                 pygame.draw.circle(screen, ui.TEXT, p, 4)
                 spots.append((p, f"Halfway, in {wait}", ui.TEXT))
+            elif e.kind == "swing":
+                p = self._spot(shown, e.t)
+                pygame.draw.circle(screen, PATH_COLOR, p, 5, 2)
+                spots.append((p, f"{e.title}, in {wait}", PATH_COLOR))
             elif e.kind in ("goal", "warn"):
                 end = e
         near = shown.closest(now)
@@ -1053,7 +1164,11 @@ class MissionScene(SpaceScene):
         if near is not None:
             d, t = near
             i = self.target_index
-            if d < eph.soi[i] and p != i and t > self.sim.t + 30:
+            if self.via is not None and d > FLYBY:
+                swing = path.closest(self.sim.t, self.via_index)
+                if swing[0] < SWING and swing[1] > self.sim.t + 30:
+                    return f"Misses {the(self.target)} by {km(d)} after {the(self.via)}", ui.WARN
+            elif d < eph.soi[i] and p != i and t > self.sim.t + 30:
                 return (f"Passes {km(max(0.0, d - self.target.radius))} above {the(self.target)} "
                         f"in {fmt_duration_words(max(0.0, t - self.sim.t))}", ui.GOOD)
         el = eph.elements(path.end, p)
@@ -1062,7 +1177,7 @@ class MissionScene(SpaceScene):
             extra = ""
             if near is not None and near[1] > self.sim.t + 30:
                 extra = f", misses {the(self.target)} by {km(near[0])}"
-            return f"Orbits the Sun{extra}", ui.WARN
+            return f"{'Orbits the Sun' if el['ra'] is not None else 'Leaves the Solar System'}{extra}", ui.WARN
         if el["ra"] is None or el["ra"] > eph.soi[p]:
             return f"Escapes from {the(b)}", ui.WARN
         return f"Orbits {the(b)}, {km(el['rp'] - b.radius)} to {km(el['ra'] - b.radius)} up", ui.GOOD
@@ -1072,7 +1187,7 @@ class MissionScene(SpaceScene):
         x, y, w = 14, 124, 350
         if self.inspector.details:
             y += 40  # the title card is taller with science details on
-        h = 300 + 26 * len(m["steps"]) + (24 if self.inspector.details else 0)
+        h = 300 + (36 if len(self.view_buttons) > 4 else 0) + 26 * len(m["steps"]) + (24 if self.inspector.details else 0)
         rect = self.panels["mission"] = pygame.Rect(x, y, w, h)
         ui.panel(screen, rect)
         x += 16
@@ -1121,15 +1236,15 @@ class MissionScene(SpaceScene):
         self.btn_suggest.draw(screen)
         y += 48
 
-        n = len(self.view_buttons)
+        n = len(self.view_buttons) if len(self.view_buttons) < 5 else 3  # five need two rows
         bw = (inner - 8 * (n - 1)) // n
         ui.text(screen, "VIEW", (x, y), 12, ui.ACCENT, "semibold")
         y += 20
         for i, b in enumerate(self.view_buttons.values()):
-            b.rect = pygame.Rect(x + i * (bw + 8), y, bw, 30)
+            b.rect = pygame.Rect(x + i % n * (bw + 8), y + 36 * (i // n), bw, 30)
             b.active = list(self.view_buttons)[i] == self.view
             b.draw(screen)
-        y += 42
+        y += 42 + 36 * ((len(self.view_buttons) - 1) // n)
         half = (inner - 8) // 2
         self.btn_restart.rect = pygame.Rect(x, y, half, 30)
         self.btn_choose.rect = pygame.Rect(x + half + 8, y, half, 30)
@@ -1274,7 +1389,8 @@ class MissionScene(SpaceScene):
             ui.text(screen, txt, (x, y), 14, col, "semibold")
         if burn is not None and node.dv >= MIN_DV:
             share = burn.fuel / self.probe.fuel_capacity
-            ui.text(screen, f"Uses {share:.0%} of a full tank  ·  engine on for {fmt_duration_words(burn.duration)}",
+            long = fmt_duration_words(burn.duration) if burn.duration >= 1 else "less than a second"
+            ui.text(screen, f"Uses {share:.0%} of a full tank  ·  engine on for {long}",
                     (x, y + 26), 13, ui.TEXT_DIM)
 
         self.btn_remove.label = "Remove"
