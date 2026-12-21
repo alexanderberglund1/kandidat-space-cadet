@@ -141,7 +141,8 @@ class MissionScene(SpaceScene):
         self._closed_in = False
         self._swinging = False    # near the planet we swing past
         self._leaving_glide = None  # the camera move from the probe to the whole trip
-        self._offered = False     # the correction has been suggested without asking
+        self._offered = set()     # moments when a correction has been suggested without asking
+        self._reminded = None     # the planned burn we have stopped time for
         self._calm_warp = 1.0     # time speed now, on its way to the chosen one
         self._auto_speed = None   # speed the game picked, None once the player picks one
         self._flown = []          # (seconds, x, y) from the Sun
@@ -284,10 +285,6 @@ class MissionScene(SpaceScene):
             self._departing = False
             self.set_view("TRIP")
             self._leaving_glide = self._glide if self.via is not None else None
-            if self.via is not None and not self._offered and self._can_plan() and self.node is None:
-                self._offered = True
-                if self.path.closest(self.sim.t)[0] > FLYBY:
-                    self.suggest()  # time runs fast from here: don't let the cheap moment to correct slip by
 
     def _tell(self, before):
         """Say what just happened on the way."""
@@ -452,6 +449,9 @@ class MissionScene(SpaceScene):
                 cap = max(2 * HOUR, 3 * left)  # over in a moment: no need to stand still for it
             elif self.via is not None and self._glide is not None and left > 0:
                 cap = min(cap, max(1.0, left / (1.5 + self._glide[1] * (1 - self._glide[0]))))  # camera first
+        elif self.via is not None and self.node is not None and self.plan.burns[0] is not None:
+            cap = max(MINUTE, 3 * (self.plan.burns[0].t_start - self.sim.t))  # don't rush past a planned burn
+            reason = "Slowing down: a planned burn is near"
         if self.via is not None:
             # A giant planet's gravity reaches so far that crossing it takes months. Slow down smoothly
             # by how long it takes to cover the distance left, both on the way in and out.
@@ -786,6 +786,8 @@ class MissionScene(SpaceScene):
                 self.message = None
 
         before = self.sim.t
+        if self.via is not None and self._search_job is not None:
+            self.paused = True  # the answer is for this moment, so time waits for it
         if self.via is not None and self.flying:
             if self.paused:
                 self._calm_warp = 1.0
@@ -818,6 +820,7 @@ class MissionScene(SpaceScene):
 
         if self.via is not None:
             self._follow_swing()
+            self._guard_course()
         elif self.target is not None and self._primary() is self.target and not self._near_target:
             self._near_target = True
             self.speed_index = min(self.speed_index, [s for s, _ in SPEEDS].index(600 if self.target.name == "Moon" else HOUR))
@@ -837,6 +840,9 @@ class MissionScene(SpaceScene):
         if self.node is not None and not self.paused and self.plan.burns[0] and self.plan.burns[0].t_start < self.sim.t:
             many = len(self.plan) > 1
             self._clear_plan()
+            if "again" not in self._offered:
+                self._offered.add("again")
+                self._offered.discard("before")  # offer a new one, but only once: don't nag
             self.say("The first burn was missed, so the plan was removed." if many
                      else "The planned burn was missed, so it was removed.")
 
@@ -871,6 +877,46 @@ class MissionScene(SpaceScene):
                 self._zoom_goal, self._zoom_pivot = 0.45 * min(self.w, self.h) / self._planet_radius(body), None
                 if self._glide is not None:
                     self._glide[4] = self._zoom_goal  # the probe moves on while the camera is on its way
+
+    def _guard_course(self):
+        """Time runs fast on this trip, so stop and say so when something is about to go wrong."""
+        now = self.sim.t
+        if self.result is not None or self._search_job is not None or self.probe.burn is not None:
+            return
+        if self.node is not None:
+            # Planned but never ordered: stop just before it is too late.
+            burn = self.plan.burns[0]
+            near = 2 * MINUTE if self._primary() is self.earth else HOUR
+            if (not self.paused and burn is not None and burn.t_start - now < near
+                    and self._reminded is not self.plan.nodes[0]):
+                self._reminded = self.plan.nodes[0]
+                self.paused = True
+                self.say("This burn is only planned. Press Do this burn to fly it, or Remove to skip it.", 14.0)
+            return
+        if self._away(self.earth) < LEAVE_VIEW or self.path.closest(now)[0] <= FLYBY:
+            return
+
+        for body, i in ((self.via, self.via_index), (self.target, self.target_index)):
+            if body is self.via and self._swung:
+                continue
+            d, t = self.path.closest(now, i)
+            if t <= now + 1 and self._away(body) > SWING * (body is self.via) and (
+                    body is self.via or "after" in self._offered):
+                self.result = "LOST"
+                self.result_text = f"You missed {the(body)} by {km(d)}. " + (
+                    f"The goal is {km(FLYBY)}." if body is self.target else "It can't throw you on.")
+                return
+            break
+
+        # Correcting is cheapest early, so offer it as soon as we are on our way, and once more after the swing.
+        moment = "before"
+        if self._swung:
+            if self._away(self.via) < 3e9:
+                return
+            moment = "after"
+        if moment not in self._offered and self._can_plan():
+            self._offered.add(moment)
+            self.suggest()
 
     def _record_flown(self, before):
         """Remember the way we came. Ordinary trails start over at each planet."""
@@ -1474,6 +1520,9 @@ class MissionScene(SpaceScene):
         ui.text(screen, f"Planned burn {self.plan.selected + 1} of {len(self.plan)}" if many else "Planned burn", (x, y), 17, PLAN_COLOR, "semibold")
         if self.paused:
             ui.text(screen, "Time is paused while you plan", (rect.right - 18, y + 4), 12, ui.TEXT_FAINT, anchor="topright")
+        else:
+            ui.text(screen, "Only planned: it won't happen until you order it", (rect.right - 18, y + 4), 12, ui.WARN,
+                    anchor="topright")
         y += 34
         if many:
             n = len(self.plan)
@@ -1543,7 +1592,7 @@ class MissionScene(SpaceScene):
         cx = self.w // 2
         if self.result is not None:
             won = self.result == "WON"
-            w, h = 480, 78
+            w, h = max(480, ui.font(13).size(self.result_text)[0] + 186), 78  # room for the button
             rect = self.panels["banner"] = pygame.Rect(cx - w // 2, 108, w, h)
             ui.panel(screen, rect)
             ui.text(screen, "Mission complete!" if won else "Mission over", (rect.x + 18, rect.y + 12), 20,
