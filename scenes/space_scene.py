@@ -77,6 +77,7 @@ class SpaceScene:
     default_speed = DAY
     despawn_distance = 1000 * AU
     max_dt = DAY
+    zoom_pace = None              # doublings per second in a camera move, None for quick moves
 
     def __init__(self, fonts, size, seed=1337):
         self.fonts = fonts
@@ -182,7 +183,9 @@ class SpaceScene:
         if seconds is None:
             # Longer moves take longer, so nothing whips past.
             wide = min(goal, self.zoom, 0.35 * min(self.w, self.h) / max(offset.length(), 1e-9))
-            seconds = min(2.4, 0.6 + 0.16 * math.log(goal * self.zoom / wide ** 2))
+            change = math.log(goal * self.zoom / wide ** 2)
+            seconds = (min(2.4, 0.6 + 0.16 * change) if self.zoom_pace is None
+                       else max(1.0, change / math.log(2) / self.zoom_pace))
         self._anchor_to(body)
         self.follow_target = body
         self._glide = [0.0, seconds, offset, self.zoom, goal]
