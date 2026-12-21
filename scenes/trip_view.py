@@ -20,7 +20,8 @@ ANGLES = 16
 def draw_orbits(screen, scene, frame):
     """Faint orbits of the body we leave and the one we aim for."""
     centre = scene.planets[frame]
-    for b in (scene.earth, scene.via, scene.target):
+    bodies = (scene.earth, scene.via, scene.target) if scene.via is not None else scene.planets
+    for b in bodies:
         if b is None or b is centre or scene.primaries.get(b) is not centre:
             continue
         pts = conic_points(body_elements(b, centre), centre.pos)

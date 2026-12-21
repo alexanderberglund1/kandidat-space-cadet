@@ -51,14 +51,14 @@ MISSIONS = [
         "outline": ["Speed up to leave Earth", "Coast for over half a year, engine off", "Fly past Mars without stopping"],
         "steps": ["Set a course for Mars", "Leave Earth's gravity behind", "Fly past Mars, within 500 000 km"],
         # 7 April 2001, the day NASA launched Mars Odyssey.
-        "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
+        "target": "Mars", "start_day": 461.5, "trip": 1.95 * AU, "horizon": 330 * DAY,
     },
     {
         "key": "mars_orbit", "name": "Orbit Mars", "tag": "Like Mars Odyssey, 2001",
         "brief": ["Pass low over Mars, then brake", "hard so it can catch you. You", "get a bigger rocket this time."],
         "outline": ["Speed up to leave Earth", "Coast for over half a year, engine off", "Brake hard when you are closest to Mars"],
         "steps": ["Set a course for Mars", "Enter Mars's gravity", "Brake into orbit around it"],
-        "target": "Mars", "start_day": 461.5, "trip": 2.6 * AU, "horizon": 330 * DAY,
+        "target": "Mars", "start_day": 461.5, "trip": 1.95 * AU, "horizon": 330 * DAY,
         "orbit": True,
         # Leaving Earth and stopping at Mars takes about 6.5 km/s, twice the fly-by.
         "probe": {"fuel": 5500.0, "thrust": 45e3},
@@ -147,6 +147,7 @@ class MissionScene(SpaceScene):
         self._calm_warp = 1.0     # time speed now, on its way to the chosen one
         self._auto_speed = None   # speed the game picked, None once the player picks one
         self._flown = []          # (seconds, x, y) from the Sun
+        self._came = {}           # body: [(x, y)] the way we came, as seen from it
         self._frames = None       # [frame body, the one before, share of the change done]
         self._swung = False       # past the closest point to it
         self.done_steps = 0
@@ -352,6 +353,14 @@ class MissionScene(SpaceScene):
         return (self.target is not None and self.flying
                 and self._zoom_goal < 2.5 * 0.45 * min(self.w, self.h) / self.mission["trip"])
 
+    @property
+    def close_up(self):
+        """The planet we are watching the probe pass or reach, or None."""
+        if not self.flying or self.view not in ("VIA", "TARGET"):
+            return None
+        b = self.via if self.view == "VIA" else self.target
+        return b if self._away(b) < 1.1 * self._watch(b) else None
+
     def _update_trip(self):
         """Work out again what happens on the path we are flying."""
         self.trip = trip_events(self.path, self.probe.burns, self.ordered[len(self.ordered) - len(self.probe.burns):],
@@ -373,6 +382,9 @@ class MissionScene(SpaceScene):
     def _frame_body(self):
         """Near the target, keep drawing around it even when zoomed out: seen from Earth, an orbit
         around the moving Moon is a row of loops beside it."""
+        b = self.close_up
+        if b is not None and 0.5 * min(self.w, self.h) / self.zoom < min(40 * self._watch(b), 0.3 * self.mission["trip"]):
+            return b  # its own point of view from the start: seen from the Sun, we seem to fly away from it
         b = self._primary() if self.flying else None
         if b is not None and b is self.target and b is self.anchor and self.stopping:
             half = 0.5 * min(self.w, self.h) / self.zoom
@@ -809,6 +821,11 @@ class MissionScene(SpaceScene):
             for b in (self.via, self.target):
                 if b is not None:
                     self._nearest[b] = min(self._away(b), self._nearest.get(b, math.inf))
+                    if self._away(b) < 1.5 * self._watch(b) and not (b is self.target and self._settled):
+                        rel = self.probe.pos - b.pos
+                        came = self._came.setdefault(b, [])
+                        if not came or (rel - came[-1]).length() > 0.02 * rel.length():
+                            came.append(rel)
 
         if not self.flying:
             if self.result != "LOST":
@@ -1144,7 +1161,7 @@ class MissionScene(SpaceScene):
         return path.eph.soi[p] == math.inf or path.eph.relative(s, p)[0].length() * self.zoom > 40
 
     def _has_label(self, body):
-        return super()._has_label(body) and not (body is self.probe and self.overview)  # "You are here" says it
+        return super()._has_label(body) and not (body is self.probe and (self.overview or self.close_up))  # "You are here" says it
 
     def _draw_flown(self, screen, frame):
         """The way we came, around the Sun."""
@@ -1154,7 +1171,22 @@ class MissionScene(SpaceScene):
             pts.append(tuple((self.probe.pos - self.camera_offset) * z))
             draw_polyline(screen, (105, 116, 128), pts, 1)
 
+    def _draw_came(self, screen, frame):
+        """The way we came to the planet that fills the view."""
+        b = self.planets[frame]
+        came = self._came.get(b)
+        if self.show_trails and came and len(came) > 1 and self._mix(frame) is None:
+            pts = [tuple((b.pos + p - self.camera_offset) * self.zoom) for p in came]
+            if not (b is self.target and self._settled):
+                pts.append(tuple((self.probe.pos - self.camera_offset) * self.zoom))
+            draw_polyline(screen, (105, 116, 128), pts, 1)
+
     def _trail_visible(self, body):
+        if body is not self.probe and self.via is None and self.overview:
+            return False  # Earth's blue and Mars's red trails look like flight paths: thin orbits instead
+        if body is self.probe and self.planets[self._frame()] in self._came and not (
+                self._settled and self.planets[self._frame()] is self.target):
+            return False  # _draw_came draws it
         if body is self.probe and self.eph.soi[self._frame()] == math.inf:
             return False  # _draw_flown draws all of it
         return self.show_trails and body.trail_ref is self.planets[self._frame()]
@@ -1163,7 +1195,13 @@ class MissionScene(SpaceScene):
         origin = self.planets[frame].pos - self.camera_offset
         z = self.zoom
         first = path.index(self.sim.t) + 1
-        pts = [((x + origin.x) * z, (y + origin.y) * z) for x, y in path.relative_points(frame)[first:]]
+        last = None
+        if self.close_up is self.planets[frame]:
+            # Far beyond the planet, a path seen from it makes no sense.
+            far, dists = 4 * self._watch(self.close_up), path.distances(frame)
+            k0 = path.index(path.closest(self.sim.t, frame)[1])
+            last = next((k for k in range(k0, len(dists)) if dists[k] > far), None)
+        pts = [((x + origin.x) * z, (y + origin.y) * z) for x, y in path.relative_points(frame)[first:last]]
         mix = self._mix(frame)
         if mix is not None:
             old = self.planets[mix[0]].pos - self.camera_offset
@@ -1247,6 +1285,7 @@ class MissionScene(SpaceScene):
         if self.overview:
             draw_orbits(screen, self, frame)
         self._draw_flown(screen, frame)
+        self._draw_came(screen, frame)
         has_target = self.target is not None
         self._draw_path(screen, self.path, frame, tuple(c // 2 for c in PATH_COLOR) if planning else PATH_COLOR,
                         name_target=has_target and self.plan.whole is None)
@@ -1309,7 +1348,8 @@ class MissionScene(SpaceScene):
     def _draw_trip(self, screen):
         """You are here, what happens on the way, and where it ends."""
         self.panels.pop("trip", None)
-        if not self.overview:
+        close = self.close_up if not self.overview else None
+        if not self.overview and close is None:
             return
         (shown, events), now = self._events(), self.sim.t
         if self.inspector.selected is None:
@@ -1325,6 +1365,21 @@ class MissionScene(SpaceScene):
         spots = [(here, "You are here, engine on" if self.probe.burning else "You are here", PATH_COLOR)]
         end = None
         for e in events:
+            if close is not None:
+                # Only what happens near this planet.
+                rel, _ = shown.eph.relative(shown.state_at(e.t), self._frame()) if e.t > now else (None, None)
+                if rel is None or rel.length() > 1.5 * self._watch(close) or self.planets[self._frame()] is not close:
+                    continue
+                name = {"burn": "Brake here" if self.stopping else "Burn here", "swing": "Closest point"}.get(e.kind)
+                if e.kind == "goal" and not self.stopping:
+                    name = "Closest point"
+                p = self._spot(shown, e.t) if name else None
+                if p is not None:
+                    if e.kind != "burn":
+                        pygame.draw.circle(screen, PATH_COLOR, p, 5, 2)
+                    spots.append((p, f"{name}, in {fmt_duration_words(e.t - now)}",
+                                  PLAN_COLOR if e.kind == "burn" else ui.GOOD))
+                continue
             if e.t <= now:
                 continue
             wait = fmt_duration_words(e.t - now)
@@ -1344,7 +1399,9 @@ class MissionScene(SpaceScene):
             elif e.kind in ("goal", "warn"):
                 end = e
         near = shown.closest(now)
-        if end is not None and shown.impact is None and near[0] < 3 * self.eph.soi[self.target_index]:
+        if close is not None:
+            pass  # the planet itself is right here
+        elif end is not None and shown.impact is None and near[0] < 3 * self.eph.soi[self.target_index]:
             t = self._capture_time(shown) or near[1]
             x, y, _, _ = shown.eph.state(self.target_index, t)
             p = self._to_screen(shown, (t, x, y), self._frame())
