@@ -71,6 +71,7 @@ MISSIONS = [
         "steps": ["Set a course for Jupiter", "Swing past Jupiter", "Fly past Saturn, within 500 000 km"],
         # 5 September 1977, the day NASA launched Voyager 1. Jupiter and Saturn line up like this
         # about every 20 years.
+        "why": "Why 1977? Jupiter and Saturn only line up for this about every 20 years. Voyager 1 left on this day.",
         "target": "Saturn", "via": "Jupiter", "start_day": -8152.96, "trip": 11 * AU, "horizon": 1500 * DAY,
         "probe": {"fuel": 5000.0, "thrust": 45e3},
     },
@@ -139,6 +140,7 @@ class MissionScene(SpaceScene):
         self._near_target = False
         self._closed_in = False
         self._swinging = False    # near the planet we swing past
+        self._leaving_glide = None  # the camera move from the probe to the whole trip
         self._offered = False     # the correction has been suggested without asking
         self._calm_warp = 1.0     # time speed now, on its way to the chosen one
         self._auto_speed = None   # speed the game picked, None once the player picks one
@@ -190,6 +192,8 @@ class MissionScene(SpaceScene):
             self.view_buttons["TARGET"] = ui.Button(self.target.name, size=12)
             self.view_buttons["TRIP"] = ui.Button("Whole trip", size=12)
         self.set_view("ORBIT", jump=True)
+        if m.get("why"):
+            self.say(m["why"], 14.0)
 
     # -- small helpers ------------------------------------------------------
     def date_text(self):
@@ -263,6 +267,9 @@ class MissionScene(SpaceScene):
 
     def _follow_probe(self):
         """Pull back as the probe leaves, then show the whole trip. Ends when the player moves the camera."""
+        if self.view == "TRIP" and self._leaving_glide is not None and self._glide is self._leaving_glide:
+            # The probe flies on while the camera pulls back from it: pull back from where it is now.
+            self._glide[2] = self.probe.pos - self.anchor.pos
         if self.view != "PROBE":
             self._departing = False
             return
@@ -276,6 +283,7 @@ class MissionScene(SpaceScene):
         if self._departing and far and (burn is None or burn.t_start - self.sim.t > HOUR):
             self._departing = False
             self.set_view("TRIP")
+            self._leaving_glide = self._glide if self.via is not None else None
             if self.via is not None and not self._offered and self._can_plan() and self.node is None:
                 self._offered = True
                 if self.path.closest(self.sim.t)[0] > FLYBY:
@@ -528,8 +536,7 @@ class MissionScene(SpaceScene):
             if self._auto_speed is None and self.speed_index == [s for s, _ in SPEEDS].index(self.default_speed):
                 self._pick_speed(YEAR / 12)
             self._calm_warp = 1.0
-            self.say(f"Engine starts in {fmt_duration_words(wait)}. Time speeds up by itself, "
-                     "and the buttons at the top change it.", 9.0)
+            self.say("Off we go. Time speeds up by itself after the burn, and the buttons at the top change it.", 7.0)
         else:
             self.say(f"Engine starts in {fmt_duration_words(wait)}. Move the camera whenever you like.", 8.0)
         self.paused = False
@@ -842,13 +849,10 @@ class MissionScene(SpaceScene):
         """Show each planet as we pass it, and the whole trip in between."""
         rel, vel = self.probe.pos - self.via.pos, self.probe.vel - self.via.vel
         near = rel.length() < WATCH
-        following = self.view is not None  # the player hasn't moved the camera
         if near and not self._swinging and not self._swung:
             self._swinging = True
-            if following:
-                self.set_view("VIA")
-            self.say(f"Getting close to {the(self.via)}. " + (
-                "Watch its gravity bend your path." if following else "Press its name under View to watch."), 8.0)
+            self.set_view("VIA")  # the high point of the trip: show it once, whatever the camera was doing
+            self.say(f"Getting close to {the(self.via)}. Watch its gravity bend your path.", 8.0)
         if self._swinging and rel.length() < SWING and rel.dot(vel) >= 0:
             self._swung = True
         if self._swinging and not near:
@@ -859,8 +863,7 @@ class MissionScene(SpaceScene):
                 self._pick_speed(YEAR / 4)  # the longest stretch, with nothing to do
         if not self._near_target and self._away(self.target) < WATCH:
             self._near_target = True
-            if following:
-                self.set_view("TARGET")
+            self.set_view("TARGET")
             self.say(f"Getting close to {the(self.target)}.", 8.0)
         for view, body in (("VIA", self.via), ("TARGET", self.target)):
             if self.view == view:
@@ -893,7 +896,12 @@ class MissionScene(SpaceScene):
                     break
             return None
         speed = self.speed_index
+        camera = (self.view, self.anchor, self._anchor_pos, self.follow_target, self._glide, self._zoom_goal)
         out = super().handle_event(event)
+        if (self.via is not None and camera[0] is not None and event.type == pygame.MOUSEBUTTONDOWN
+                and self.view is None and self.follow_target is self.probe):
+            # Clicking the probe shows its panel. The view already follows it, so leave the camera be.
+            self.view, self.anchor, self._anchor_pos, self.follow_target, self._glide, self._zoom_goal = camera
         if self.speed_index != speed and not self.choosing:
             self._auto_speed = -1  # the player decides from here
         if event.type == pygame.MOUSEWHEEL or (event.type == pygame.MOUSEMOTION and self.panning):
@@ -1392,7 +1400,7 @@ class MissionScene(SpaceScene):
         self._draw_instruments(screen)
         if self.probe.burn is not None:
             self._draw_countdown(screen, self.probe.burn)
-        elif self._can_plan() and (self.via is None or self.path.closest(self.sim.t)[0] > FLYBY):
+        elif self._can_plan() and (self.via is None or self.result is None and self.path.closest(self.sim.t)[0] > FLYBY):
             ui.text(screen, "Click your blue path to plan a burn, or press Suggest a burn", (self.w // 2, self.h - 108), 14,
                     ui.TEXT_DIM, anchor="midbottom")
 
